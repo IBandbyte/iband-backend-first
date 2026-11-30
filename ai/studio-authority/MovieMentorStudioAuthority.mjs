@@ -129,6 +129,31 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
    if(!(await vault.resolve({token})).ok||!await registrationIntents.findOne({ownerId,projectId}))return {ok:false};
    try{const result=await nativeCreation.establishFromRequest({request:{headers:{authorization:'Bearer '+token}},projectId,identity});return {success:true,...result}}catch{return {ok:false}}
   });
+  // Discovery derives the vault from authenticated ownership, never a browser-supplied ID.
+  post('/owned-films',async({token})=>{
+   const ownerId=await authenticateOwner(token);
+   if(!ownerId)return {ok:false};
+   const proof=await vault.resolve({token});
+   if(!proof.ok)return {ok:false};
+   const v=await gate.states.findOne({projectId:proof.vaultId,ownerId,revoked:false});
+   if(!v||!Array.isArray(v.state?.content?.projects))return {ok:false};
+   const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+   const records=await gate.ledger.find({projectId:proof.vaultId,ownerId,ownershipRevision:v.ownershipRevision}).sort({revision:1}).toArray();
+   const outbox=v.state.durablePublicationOutbox;
+   if(!Array.isArray(outbox)||!records.length||records.length!==outbox.length||records.some((r,i)=>hash(r.entry)!==hash(outbox[i]))||records.at(-1).stateDigest!==hash(v.state)||records.at(-1).fullOutboxDigest!==hash(outbox))return {ok:false};
+   const films=[];
+   for(const item of v.state.content.projects){
+    if(item.ownerId!==ownerId||typeof item.id!=='string'||films.some(f=>f.projectId===item.id))return {ok:false};
+    const own=await ownershipAuthority.authorizeProject({principal:{authenticated:true,principalId:ownerId},projectId:item.id});
+    const project=await projects.findOne({_id:item.id,ownerId});
+    if(own?.authorized!==true||!project)return {ok:false};
+    films.push({projectId:item.id});
+   }
+   const after=await vault.resolve({token});
+   const current=await gate.states.findOne({_id:v._id,ownerId,revision:v.revision,revoked:false});
+   if(!after.ok||after.vaultId!==proof.vaultId||!current)return {ok:false};
+   return {ok:true,films,activeProjectId:v.state.content.activeProjectId,revision:v.revision};
+  });
   post('/selection-read',selection.read);
   post('/selection-change',selection.select);
   post('/native-film-register',registration.register);

@@ -138,6 +138,14 @@ try{
   assert.equal((await call('read',{projectId:filmB})).body.ok,true);
   assert.equal((await call('read',{projectId:filmB},other)).body.ok,false);
   console.log('GREEN APPLICATION_STUDIO_HTTP_CANONICAL_ENVELOPE_AND_OWNER_READ');
+  const list=await call('owned-films',{});
+  assert.equal(list.body.ok,true);
+  assert.deepEqual(new Set(list.body.films.map(f=>f.projectId)),new Set([filmA,filmB,pendingId]));
+  assert.equal(list.body.activeProjectId,filmB);
+  const foreignList=await call('owned-films',{projectId:vault.vaultId},other);
+  assert.equal(foreignList.body.ok,true);assert.deepEqual(foreignList.body.films,[]);
+  assert.equal((await call('owned-films',{},'bad')).status,401);
+  console.log('GREEN APPLICATION_STUDIO_OWNER_DERIVED_SAVED_FILM_DISCOVERY');
   assert.equal((await submit(forged)).ok,false);
   const genuine={...forged,mentorMessage:{...forged.mentorMessage,text:response.body.text}};
   assert.equal((await submit({...genuine,creatorMessage:{...creatorMessage,text:'altered request'}})).ok,false);
