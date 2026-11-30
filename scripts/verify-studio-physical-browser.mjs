@@ -83,7 +83,24 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
  assert.equal(await handoffPanel.getByLabel('Last mentor response',{exact:true}).textContent(),firstHandoff.value.lastMentorResponse);
  const savedPicker=page.getByRole('combobox',{name:'Your saved movie projects',exact:true});
  const savedIds=()=>savedPicker.locator('option').evaluateAll(options=>options.map(o=>o.value).filter(Boolean));
+ const titleInput=page.getByRole('textbox',{name:'Movie title',exact:true});
+ const titleDisplay=page.getByLabel('Selected movie title',{exact:true});
+ const saveTitle=async title=>{
+  await titleInput.fill(title);
+  await page.getByRole('button',{name:'Save movie title',exact:true}).click();
+  await page.waitForFunction(t=>document.querySelector('[aria-label="Selected movie title"]')?.textContent===t,title);
+  await page.waitForFunction(()=>!document.querySelector('[aria-label="Movie title"]')?.disabled);
+ };
+ await saveTitle('Midnight Door');
+ assert.equal(await selected.textContent(),filmA);
+ assert.deepEqual(await db.collection('projects').findOne({_id:filmA}),original);
  const filmB=await create();
+ const originalB=await db.collection('projects').findOne({_id:filmB});
+ await saveTitle('The Last Horizon');
+ assert.equal(await selected.textContent(),filmB);
+ assert.deepEqual(await db.collection('projects').findOne({_id:filmB}),originalB);
+ const savedTitles=()=>savedPicker.locator('option').evaluateAll(options=>Object.fromEntries(options.filter(o=>o.value).map(o=>[o.value,o.textContent])));
+ assert.deepEqual(await savedTitles(),{[filmA]:'Midnight Door',[filmB]:'The Last Horizon'});
  await page.getByRole('button',{name:'Find my saved movies',exact:true}).click();
  await page.waitForFunction(()=>document.querySelector('[aria-label="Your saved movie projects"]')?.options.length===3);
  assert.deepEqual(new Set(await savedIds()),new Set([filmA,filmB]));
@@ -127,6 +144,8 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
   throw error;
  }finally{page.off('response',observe);page.off('requestfailed',failed);page.off('request',navigation)}
  assert.equal(await selected.textContent(),filmA);
+ await page.waitForFunction(()=>document.querySelector('[aria-label="Selected movie title"]')?.textContent==='Midnight Door');
+ assert.deepEqual(await savedTitles(),{[filmA]:'Midnight Door',[filmB]:'The Last Horizon'});
  const reloadedSession=await sessionIdentity.textContent();
  assert.match(reloadedSession,/^[0-9a-f-]{36}$/i);
  assert.notEqual(reloadedSession,firstSession);
@@ -155,7 +174,16 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
  assert.equal(await handoffPanel.getByLabel('Last creator message',{exact:true}).textContent(),'Film A continuation');
  assert.equal(provider.providerRequests.length,10);
  assert.equal((await entitlements.findOne({principalId:'browser-owner'})).consumedUnits,2);
+ const beforeRename=await db.collection('projects').findOne({_id:filmA});
+ await saveTitle('Midnight Door Revised');
+ assert.equal(await selected.textContent(),filmA);
+ assert.deepEqual(await db.collection('projects').findOne({_id:filmA}),beforeRename);
+ assert.deepEqual(await savedTitles(),{[filmA]:'Midnight Door Revised',[filmB]:'The Last Horizon'});
+ assert.equal(await handoffPanel.getByLabel('Last creator message',{exact:true}).textContent(),'Film A continuation');
+ assert.equal(provider.providerRequests.length,10);
+ assert.equal((await entitlements.findOne({principalId:'browser-owner'})).consumedUnits,2);
  await page.getByRole('button',{name:'Sign out test session'}).click();await locked.waitFor();
+ assert.equal(await titleDisplay.count(),0);
  assert.equal(await savedPicker.count(),0);
  assert.equal(await handoffPanel.count(),0);
  assert.equal(await sessionIdentity.count(),0);
@@ -171,6 +199,7 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
  console.log('GREEN APPLICATION_STUDIO_MIGRATED_CONTINUITY_DURABLE_HANDOFF_AND_FILM_ISOLATION');
  console.log('GREEN APPLICATION_STUDIO_BROWSER_VERIFIED_HANDOFF_FRESH_SESSION_AND_SIGNOUT');
  console.log('GREEN APPLICATION_STUDIO_BROWSER_SAVED_FILM_DISCOVERY_SELECTION_RELOAD');
+ console.log('GREEN APPLICATION_STUDIO_BROWSER_DURABLE_MOVIE_TITLES_RELOAD_RENAME_ISOLATION');
 }finally{
  if(browser)await browser.close();
  if(vite){vite.kill('SIGTERM');await new Promise(r=>vite.once('exit',r))}
