@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import express from 'express';
+import {startIsolatedProvider} from './studio-isolated-provider-fixture.mjs';
+import {MOVIE_MENTOR_INFERENCE_EXECUTION_REQUIRED_UNIQUE_INDEXES as EXECUTION_REQUIRED} from '../ai/MovieMentorInferenceExecutionPhysicalAuthority.js';
+import {MOVIE_MENTOR_INFERENCE_SETTLEMENT_REQUIRED_UNIQUE_INDEXES as SETTLEMENT_REQUIRED} from '../ai/MovieMentorInferenceSettlementPhysicalAuthority.js';
 import {buildRequestDigest} from '../ai/MovieMentorTurnRuntime.js';
 import {createPhysicalProvenanceFencedSceneSettlement} from '../ai/studio-authority/isolated-physical-provenance-fenced-scene-settlement.mjs';
 import {generateKeyPairSync,sign} from 'node:crypto';
@@ -101,4 +105,45 @@ try{
  assert.equal(await db.collection('studio_conversation_receipts').countDocuments({projectId:filmB}),0);
  assert.deepEqual((await db.collection('projects').findOne({_id:filmB})).state.conversationMessages,[]);
  console.log('GREEN APPLICATION_STUDIO_STRICT_LEGACY_SETTLEMENT_BYPASS_DENIED');
+ for(const requirement of [...EXECUTION_REQUIRED,...SETTLEMENT_REQUIRED])await db.collection(requirement.collection).createIndex(requirement.key,{unique:true});
+ await db.collection('movie_mentor_provider_operation_reality').createIndex({providerCallId:1},{unique:true});
+ await db.collection('movie_mentor_result_candidate').createIndex({candidateReference:1},{unique:true});
+ for(const key of [{resultReference:1},{candidateReference:1},{executionId:1},{principalId:1,projectId:1,creatorTurnId:1},{reservationId:1}])await db.collection('movie_mentor_canonical_result').createIndex(key,{unique:true});
+ const entitlements=db.collection('movie_mentor_inference_entitlement');
+ await entitlements.insertOne({domain:'iband.movie-mentor.inference-spend',schema:1,principalId:'film-owner',status:'active',remainingUnits:1,reservedUnits:0,consumedUnits:0,entitlementRevision:1});
+ const {providerServer,providerRequests}=await startIsolatedProvider();
+ let server;
+ try{
+  const app=express();app.use(express.json());app.use('/studio',fresh.canonicalExecution().router);
+  server=app.listen(0,'127.0.0.1');await new Promise((resolve,reject)=>{server.once('listening',resolve);server.once('error',reject)});
+  const call=async(path,body,credential=creator)=>{const {token:ignored,...payload}=body;const response=await fetch('http://127.0.0.1:'+server.address().port+'/studio/'+path,{method:'POST',headers:{authorization:'Bearer '+credential,'content-type':'application/json'},body:JSON.stringify(payload)});return {status:response.status,body:await response.json()}};
+  const submit=async(body,credential=creator)=>(await call('strict-conversation-settle',body,credential)).body;
+  assert.equal((await submit(forged)).ok,false);
+  assert.equal((await call('native-execution-initiate',input,other)).status,403);
+  const response=await call('native-execution-initiate',input);
+  assert.equal(response.status,200,JSON.stringify(response.body));assert.equal(response.body.success,true);assert.equal(response.body.status,'mentor-response-ready');
+  assert.equal(providerRequests.length,5);
+  assert.equal((await submit(forged)).ok,false);
+  const genuine={...forged,mentorMessage:{...forged.mentorMessage,text:response.body.text}};
+  assert.equal((await submit({...genuine,creatorMessage:{...creatorMessage,text:'altered request'}})).ok,false);
+  assert.equal((await submit({...genuine,fence:'stale'})).ok,false);
+  assert.equal((await submit(genuine,other)).ok,false);
+  const replay=await call('native-execution-initiate',input);
+  assert.equal(replay.status,200,JSON.stringify(replay.body));assert.equal(replay.body.text,response.body.text);assert.equal(providerRequests.length,5);
+  const committed=await submit(genuine);assert.equal(committed.ok,true,JSON.stringify(committed));
+  const duplicate=await submit(genuine);assert.equal(duplicate.ok,true);assert.equal(duplicate.replay,true);assert.equal(duplicate.serverCommitId,committed.serverCommitId);
+  assert.equal(await db.collection('studio_conversation_receipts').countDocuments({projectId:filmB}),1);
+  assert.deepEqual((await db.collection('projects').findOne({_id:filmB})).state.conversationMessages,[genuine.creatorMessage,genuine.mentorMessage]);
+  assert.equal((await entitlements.findOne({principalId:'film-owner'})).consumedUnits,1);
+  console.log('GREEN APPLICATION_STUDIO_POSITIVE_CANONICAL_EXECUTION_FIVE_EFFECTS_ONE_CHARGE_ONE_PUBLICATION');
+  const restarted=await createMovieMentorStudioAuthority({env});
+  const receipt=await restarted.canonicalPublication().readReceipt({token:creator,projectId:filmB,operationId:input.operationId});
+  assert.equal(receipt.ok,true);assert.equal(receipt.serverCommitId,committed.serverCommitId);
+  const recovered=await restarted.canonicalPublication().recover({token:creator,projectId:filmB,selectionVaultId:vault.vaultId});
+  assert.equal(recovered.ok,true);assert.equal(recovered.receipt.serverCommitId,committed.serverCommitId);
+  assert.equal((await submit(genuine)).ok,false);assert.equal(providerRequests.length,5);
+  assert.equal((await entitlements.findOne({principalId:'film-owner'})).consumedUnits,1);
+  assert.equal(await db.collection('studio_conversation_receipts').countDocuments({projectId:filmB}),1);
+  console.log('GREEN APPLICATION_STUDIO_CANONICAL_RECEIPT_RECOVERY_NO_DUPLICATE_EFFECTS_OR_ACCOUNTING');
+ }finally{if(server)await new Promise(resolve=>server.close(resolve));await new Promise(resolve=>providerServer.close(resolve))}
 }finally{await mongoose.disconnect()}

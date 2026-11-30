@@ -1,4 +1,8 @@
 import mongoose from 'mongoose';
+import express from 'express';
+import {createMovieMentorTurnRouter} from '../../movieMentorTurn.js';
+import {createMovieMentorCreatorRequestAuthority} from '../MovieMentorCreatorRequestAuthority.js';
+import {createMovieMentorProductionInferenceSpendComposition,isMovieMentorProductionInferenceSpendOwnerProof} from '../MovieMentorProductionInferenceSpendComposition.js';
 import {createStudioCanonicalPublication} from './MovieMentorStudioCanonicalPublication.mjs';
 import {createMovieMentorProductionInferenceExecutionComposition,isMovieMentorProductionInferenceExecutionOwnerProof} from '../MovieMentorProductionInferenceExecutionComposition.js';
 import {createMovieMentorProductionInferenceSettlementComposition,isMovieMentorProductionInferenceSettlementOwnerProof} from '../MovieMentorProductionInferenceSettlementComposition.js';
@@ -57,11 +61,34 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
   return registration.register({token,projectId});
  }
  const publication=await createStudioCanonicalPublication({client,db,gate,projects,ownershipAuthority});
- function canonicalPublication(){
+ function canonicalExecution(){
   const execution=createMovieMentorProductionInferenceExecutionComposition(),accounting=createMovieMentorProductionInferenceSettlementComposition();
   if(!execution.ready||!accounting.ready||!isMovieMentorProductionInferenceExecutionOwnerProof(execution,execution.getStatus())||execution.getStatus().fullExecutionAuthority!==true||!isMovieMentorProductionInferenceSettlementOwnerProof(accounting,accounting.getStatus()))throw Error('canonical-execution-unavailable');
-  return publication.strictAuthority({execution:execution.authority,accounting:accounting.authority});
+  const spend=createMovieMentorProductionInferenceSpendComposition();
+  if(!spend.ready||!isMovieMentorProductionInferenceSpendOwnerProof(spend,spend.getStatus()))throw Error('canonical-spend-unavailable');
+  const requestAuthority=createMovieMentorCreatorRequestAuthority({verifyCredential:auth.verifyCredential,expectedIssuer:auth.expectedIssuer,expectedAudience:auth.expectedAudience,ownershipAuthority});
+  const strict=publication.strictAuthority({execution:execution.authority,accounting:accounting.authority});
+  const router=express.Router();
+  // No public generic turn route: only the authenticated, durably bound input reaches it.
+  const turns=createMovieMentorTurnRouter({requestAuthority,inferenceSpendAuthority:spend.authority,inferenceExecutionAuthority:execution.authority,inferenceSettlementAuthority:accounting.authority});
+  router.post('/native-execution-initiate',async(req,res,next)=>{
+   try{
+    const token=req.get('authorization')?.replace(/^Bearer /,'');
+    const body=req.body||{};
+    const bound=await publication.bind({...body,token});
+    if(!bound.ok)return res.status(403).json({ok:false});
+    req.body={projectId:bound.projectId,creatorTurnId:bound.creatorTurnId,message:body.creatorMessage.text,options:{}};
+    req.url='/turn';
+    return turns(req,res,next);
+   }catch(error){return next(error)}
+  });
+  router.post('/strict-conversation-settle',async(req,res,next)=>{try{return res.json(await strict.settle({...req.body,token:req.get('authorization')?.replace(/^Bearer /,'')}))}catch(error){return next(error)}});
+  router.post('/native-conversation-receipt',async(req,res,next)=>{try{return res.json(await strict.readReceipt({...req.body,token:req.get('authorization')?.replace(/^Bearer /,'')}))}catch(error){return next(error)}});
+  router.post('/native-conversation-recover',async(req,res,next)=>{try{return res.json(await strict.recover({...req.body,token:req.get('authorization')?.replace(/^Bearer /,'')}))}catch(error){return next(error)}});
+  return Object.freeze({router,strict});
+ }
+ function canonicalPublication(){return canonicalExecution().strict;
  }
  const vaultRouter=createStudioVaultExpressRouter({authority:vault,authenticateOwner});
- return Object.freeze({authenticateOwner,vault,selection,provenance,gate,registration,establishAndRegister,atomicAccept,vaultRouter,bindCreatorTurn:publication.bind,canonicalPublication});
+ return Object.freeze({authenticateOwner,vault,selection,provenance,gate,registration,establishAndRegister,atomicAccept,vaultRouter,bindCreatorTurn:publication.bind,canonicalPublication,canonicalExecution});
 }
