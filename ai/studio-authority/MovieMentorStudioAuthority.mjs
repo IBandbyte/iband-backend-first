@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import express from 'express';
+import {createHash} from 'node:crypto';
 import {createMovieMentorTurnRouter} from '../../movieMentorTurn.js';
 import {createMovieMentorCreatorRequestAuthority} from '../MovieMentorCreatorRequestAuthority.js';
 import {createMovieMentorProductionInferenceSpendComposition,isMovieMentorProductionInferenceSpendOwnerProof} from '../MovieMentorProductionInferenceSpendComposition.js';
@@ -78,6 +79,8 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
     const bound=await publication.bind({...body,token});
     if(!bound.ok)return res.status(403).json({ok:false});
     req.body={projectId:bound.projectId,creatorTurnId:bound.creatorTurnId,message:body.creatorMessage.text,options:{}};
+    const reply=res.json.bind(res);
+    res.json=value=>reply(value?.success===true&&value.status==='mentor-response-ready'&&typeof value.text==='string'?{...value,ok:true,projectId:bound.projectId,creatorTurnId:bound.creatorTurnId,requestDigest:bound.requestDigest,mentorMessage:{id:'mentor-'+bound.creatorTurnId,role:'mentor',text:value.text,metadata:{backendMetadata:{creatorTurnId:bound.creatorTurnId}}}}:value);
     req.url='/turn';
     return turns(req,res,next);
    }catch(error){return next(error)}
@@ -85,6 +88,28 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
   router.post('/strict-conversation-settle',async(req,res,next)=>{try{return res.json(await strict.settle({...req.body,token:req.get('authorization')?.replace(/^Bearer /,'')}))}catch(error){return next(error)}});
   router.post('/native-conversation-receipt',async(req,res,next)=>{try{return res.json(await strict.readReceipt({...req.body,token:req.get('authorization')?.replace(/^Bearer /,'')}))}catch(error){return next(error)}});
   router.post('/native-conversation-recover',async(req,res,next)=>{try{return res.json(await strict.recover({...req.body,token:req.get('authorization')?.replace(/^Bearer /,'')}))}catch(error){return next(error)}});
+  router.use(createStudioVaultExpressRouter({authority:vault,authenticateOwner}));
+  const post=(path,fn)=>router.post(path,async(req,res,next)=>{try{const token=req.get('authorization')?.replace(/^Bearer /,'');if(!await authenticateOwner(token))return res.status(401).json({ok:false});return res.json(await fn({...req.body,token}));}catch(error){return next(error)}});
+  post('/selection-read',selection.read);
+  post('/selection-change',selection.select);
+  post('/native-film-register',registration.register);
+  post('/publication-grant',async input=>{const grant=await provenance.issue(input);return grant?{grantId:grant.grantId,projectId:input.projectId,revision:input.revision}:null});
+  post('/admit-publication',gate.admit);
+  post('/read-admission',gate.readAdmission);
+  post('/native-conversation-retire',strict.retire);
+  post('/native-conversation-cancel',strict.cancel);
+  post('/read',async({token,projectId})=>{
+   const ownerId=await authenticateOwner(token);
+   if(!ownerId||typeof projectId!=='string')return {ok:false};
+   const proof=await ownershipAuthority.authorizeProject({principal:{authenticated:true,principalId:ownerId},projectId});
+   if(proof?.authorized!==true)return {ok:false};
+   const p=await projects.findOne({_id:projectId,ownerId}),c=await provenance.states.findOne({projectId,ownerId,revoked:false});
+   const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+   if(!p||!c||p.revision!==c.revision||hash(p.state)!==hash(c.state.content))return {ok:false};
+   const records=await provenance.ledger.find({projectId,ownerId,ownershipRevision:c.ownershipRevision}).sort({revision:1}).toArray(),outbox=c.state.durablePublicationOutbox;
+   if(!Array.isArray(outbox)||!records.length||records.length!==outbox.length||records.some((r,i)=>hash(r.entry)!==hash(outbox[i]))||records.at(-1).stateDigest!==hash(c.state)||records.at(-1).fullOutboxDigest!==hash(outbox))return {ok:false};
+   return {ok:true,projectId,revision:p.revision,state:p.state};
+  });
   return Object.freeze({router,strict});
  }
  function canonicalPublication(){return canonicalExecution().strict;

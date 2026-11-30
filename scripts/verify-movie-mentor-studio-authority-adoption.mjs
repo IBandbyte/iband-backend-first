@@ -123,6 +123,12 @@ try{
   const response=await call('native-execution-initiate',input);
   assert.equal(response.status,200,JSON.stringify(response.body));assert.equal(response.body.success,true);assert.equal(response.body.status,'mentor-response-ready');
   assert.equal(providerRequests.length,5);
+  assert.equal(response.body.ok,true);assert.equal(response.body.projectId,filmB);assert.equal(response.body.creatorTurnId,input.creatorTurnId);assert.equal(response.body.requestDigest,input.requestDigest);
+  assert.equal(response.body.mentorMessage.text,response.body.text);assert.equal(response.body.mentorMessage.metadata.backendMetadata.creatorTurnId,input.creatorTurnId);
+  assert.equal((await call('selection-read',{projectId:vault.vaultId})).body.activeProjectId,filmB);
+  assert.equal((await call('read',{projectId:filmB})).body.ok,true);
+  assert.equal((await call('read',{projectId:filmB},other)).body.ok,false);
+  console.log('GREEN APPLICATION_STUDIO_HTTP_CANONICAL_ENVELOPE_AND_OWNER_READ');
   assert.equal((await submit(forged)).ok,false);
   const genuine={...forged,mentorMessage:{...forged.mentorMessage,text:response.body.text}};
   assert.equal((await submit({...genuine,creatorMessage:{...creatorMessage,text:'altered request'}})).ok,false);
