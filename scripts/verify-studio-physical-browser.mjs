@@ -64,6 +64,9 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
  const conversation=page.getByLabel('Canonical conversation');
  const create=async()=>{await page.getByRole('button',{name:'Create film',exact:true}).click();await selected.waitFor();return selected.textContent()};
  const send=async text=>{await page.getByRole('button',{name:'Request editing'}).click();await page.getByLabel('Creator message').fill(text);await page.getByRole('button',{name:'Send to Movie Mentor'}).click();await conversation.getByText(text,{exact:false}).waitFor();await page.getByRole('button',{name:'Request editing'}).waitFor();await page.waitForFunction(()=>!document.querySelector('textarea')||document.querySelector('textarea').disabled)};
+ const sessionIdentity=page.getByLabel('Creator browser session identity',{exact:true});
+ const firstSession=await sessionIdentity.textContent();
+ assert.match(firstSession,/^[0-9a-f-]{36}$/i);
  const filmA=await create();assert.match(filmA,/^movie-project-/);
  await send('Film A opening scene');
  assert.equal(provider.providerRequests.length,5);assert.equal((await entitlements.findOne({principalId:'browser-owner'})).consumedUnits,1);
@@ -74,7 +77,12 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
  assert.equal(firstHandoff.value.lastCreatorMessage,original.state.conversationMessages[0].text);
  assert.equal(firstHandoff.value.lastMentorResponse,original.state.conversationMessages[1].text);
  assert.equal(firstHandoff.revision,original.revision);
- const filmB=await create();assert.notEqual(filmB,filmA);
+ const handoffPanel=page.getByRole('region',{name:'Verified session handoff',exact:true});
+ await handoffPanel.waitFor();
+ assert.equal(await handoffPanel.getByLabel('Last creator message',{exact:true}).textContent(),firstHandoff.value.lastCreatorMessage);
+ assert.equal(await handoffPanel.getByLabel('Last mentor response',{exact:true}).textContent(),firstHandoff.value.lastMentorResponse);
+ const filmB=await create();
+ assert.equal(await handoffPanel.count(),0);assert.notEqual(filmB,filmA);
  assert.equal(await conversation.getByText('Film A opening scene',{exact:false}).count(),0);
  assert.equal((await db.collection('projects').findOne({_id:filmB})).state.conversationMessages.length,0);
  await page.getByRole('textbox',{name:'Film identity',exact:true}).fill(filmA);await page.getByRole('button',{name:'Recover film'}).click();
@@ -114,12 +122,23 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
   throw error;
  }finally{page.off('response',observe);page.off('requestfailed',failed);page.off('request',navigation)}
  assert.equal(await selected.textContent(),filmA);
+ const reloadedSession=await sessionIdentity.textContent();
+ assert.match(reloadedSession,/^[0-9a-f-]{36}$/i);
+ assert.notEqual(reloadedSession,firstSession);
+ await handoffPanel.waitFor();
+ assert.equal(await handoffPanel.getByLabel('Last creator message',{exact:true}).textContent(),firstHandoff.value.lastCreatorMessage);
+ assert.equal(await handoffPanel.getByLabel('Last mentor response',{exact:true}).textContent(),firstHandoff.value.lastMentorResponse);
  assert.equal(provider.providerRequests.length,5);assert.equal((await entitlements.findOne({principalId:'browser-owner'})).consumedUnits,1);
  await send('Film A continuation');
  assert.equal(provider.providerRequests.length,10);assert.equal((await entitlements.findOne({principalId:'browser-owner'})).consumedUnits,2);
  assert.equal(await db.collection('studio_conversation_receipts').countDocuments({projectId:filmA}),2);
  assert.equal((await db.collection('projects').findOne({_id:filmB})).state.conversationMessages.length,0);
+ await handoffPanel.waitFor();
+ assert.equal(await handoffPanel.getByLabel('Last creator message',{exact:true}).textContent(),'Film A continuation');
+ assert.equal(await sessionIdentity.textContent(),reloadedSession);
  await page.getByRole('button',{name:'Sign out test session'}).click();await locked.waitFor();
+ assert.equal(await handoffPanel.count(),0);
+ assert.equal(await sessionIdentity.count(),0);
  console.log('GREEN APPLICATION_STUDIO_BROWSER_DOCUMENT_RELOAD_CONTINUATION_EXACTLY_ONCE');
  const continued=await db.collection('projects').findOne({_id:filmA});
  assert.deepEqual(continued.state.conversationMessages.slice(0,2),original.state.conversationMessages);
@@ -130,6 +149,7 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
  assert.equal(continued.state.sessionHandoff.revision,continued.revision);
  assert.equal((await db.collection('projects').findOne({_id:filmB})).state.sessionHandoff,undefined);
  console.log('GREEN APPLICATION_STUDIO_MIGRATED_CONTINUITY_DURABLE_HANDOFF_AND_FILM_ISOLATION');
+ console.log('GREEN APPLICATION_STUDIO_BROWSER_VERIFIED_HANDOFF_FRESH_SESSION_AND_SIGNOUT');
 }finally{
  if(browser)await browser.close();
  if(vite){vite.kill('SIGTERM');await new Promise(r=>vite.once('exit',r))}
