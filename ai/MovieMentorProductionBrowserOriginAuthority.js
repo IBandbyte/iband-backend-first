@@ -4,6 +4,7 @@ const ENV_KEY = "MOVIE_MENTOR_ALLOWED_BROWSER_ORIGINS";
 const DEFAULT_PROTECTED_PATH_PREFIXES = Object.freeze([
   "/api/movie-mentor",
   "/api/movie-mentor-recovery",
+  "/studio",
 ]);
 
 function freeze(value) {
@@ -85,7 +86,7 @@ function parseAllowedOrigins(rawOrigins) {
 
 function pathMatchesProtectedSurface(pathname, prefixes) {
   if (typeof pathname !== "string") return false;
-  return prefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+  return prefixes.some((prefix) => pathname.toLowerCase() === prefix.toLowerCase() || pathname.toLowerCase().startsWith(`${prefix.toLowerCase()}/`));
 }
 
 function createMovieMentorProductionBrowserOriginAuthority({

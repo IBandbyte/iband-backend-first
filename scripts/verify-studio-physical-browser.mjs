@@ -3,7 +3,7 @@ import {generateKeyPairSync,sign} from 'node:crypto';
 import {writeFile,unlink,mkdir,rmdir} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {spawn} from 'node:child_process';
-import express from 'express';
+import net from 'node:net';
 import mongoose from 'mongoose';
 import {chromium} from 'playwright';
 import {createMovieMentorStudioAuthority} from '../ai/studio-authority/MovieMentorStudioAuthority.mjs';
@@ -20,7 +20,15 @@ const enc=x=>Buffer.from(JSON.stringify(x)).toString('base64url'),now=Math.floor
 const raw=enc({alg:'RS256',typ:'JWT',cat:'cl_B7d4PD111AAA'})+'.'+enc({sub:'browser-owner',iss:issuer,aud:audience,azp:party,sid:'browser-session',iat:now,nbf:now-1,exp:now+900});
 const token=raw+'.'+sign('RSA-SHA256',Buffer.from(raw),privateKey).toString('base64url');
 const root=resolve('frontend'),entry=resolve(root,'studio/index.html'),jsx=resolve(root,'studio-browser-court.jsx');
-let server,provider,browser,vite;
+let server,provider,browser,vite,backendPort;
+async function freePort(){const listener=net.createServer();await new Promise((r,j)=>{listener.once('error',j);listener.listen(0,'127.0.0.1',r)});const port=listener.address().port;await new Promise(r=>listener.close(r));return port;}
+async function stopChild(child){if(child&&child.exitCode===null&&child.signalCode===null){const exited=new Promise(r=>child.once('exit',r));child.kill('SIGTERM');await exited;}}
+async function launchServer(overrides={}){
+ const port=await freePort();
+ const child=spawn(process.execPath,['server.js'],{env:{PATH:process.env.PATH,HOME:process.env.HOME,NODE_ENV:'test',MONGO_URI:uri,...env,IBAND_AI_PROVIDER:'openai',IBAND_AI_MODEL:'gpt-isolated',IBAND_AI_API_KEY:'isolated-only',IBAND_AI_BASE_URL:process.env.IBAND_AI_BASE_URL,MOVIE_MENTOR_ALLOWED_BROWSER_ORIGINS:'http://127.0.0.1:4173',MOVIE_MENTOR_CANONICAL_STUDIO_ENABLED:'true',PORT:String(port),...overrides},stdio:['ignore','pipe','pipe']});
+ let output='';for(const stream of [child.stdout,child.stderr])stream.on('data',x=>{output+=x.toString();process.stdout.write(x)});
+ try{for(let i=0;i<200;i++){if(child.exitCode!==null||child.signalCode!==null)throw Error('server exited: '+output.slice(-1000));try{if((await fetch('http://127.0.0.1:'+port+'/health')).ok&&output.includes('iBand backend listening'))return {child,port,getOutput:()=>output};}catch{}await new Promise(r=>setTimeout(r,100));}throw Error('actual server startup unavailable: '+output.slice(-1000));}catch(e){await stopChild(child);throw e;}
+}
 await mongoose.connect(uri);
 try{
  const db=mongoose.connection.db;
@@ -32,10 +40,21 @@ try{
  await entitlements.insertOne({domain:'iband.movie-mentor.inference-spend',schema:1,principalId:'browser-owner',status:'active',remainingUnits:3,reservedUnits:0,consumedUnits:0,entitlementRevision:1});
  provider=await startIsolatedProvider();
  const authority=await createMovieMentorStudioAuthority({env});
- const app=express();
- app.use((req,res,next)=>{res.set('Access-Control-Allow-Origin','http://127.0.0.1:4173');res.set('Access-Control-Allow-Headers','authorization,content-type');res.set('Access-Control-Allow-Methods','POST,OPTIONS');if(req.method==='OPTIONS')return res.sendStatus(204);next()});
- app.use(express.json());app.use('/studio',authority.canonicalExecution().router);
- server=app.listen(0,'127.0.0.1');await new Promise((r,j)=>{server.once('listening',r);server.once('error',j)});
+ const closed=await launchServer({MOVIE_MENTOR_CANONICAL_STUDIO_ENABLED:'false'});
+ try{assert.match(closed.getOutput(),/\[mount:closed\] \/studio/);const denied=await fetch('http://127.0.0.1:'+closed.port+'/studio/selection-vault-create',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:'{}'});assert.equal(denied.status,503);}finally{await stopChild(closed.child);}
+ const unready=await launchServer({MOVIE_MENTOR_CLERK_JWT_KEY:''});
+ try{assert.match(unready.getOutput(),/\[mount:closed\] \/studio/);const denied=await fetch('http://127.0.0.1:'+unready.port+'/studio/selection-vault-create',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:'{}'});assert.equal(denied.status,503);}finally{await stopChild(unready.child);}
+ const actual=await launchServer();server=actual.child;backendPort=actual.port;
+ assert.match(actual.getOutput(),/\[mount:ok\] \/studio/);
+ const base='http://127.0.0.1:'+backendPort;
+ const request=(path,headers={},body={})=>fetch(base+path,{method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(body)});
+ const origin='http://127.0.0.1:4173';
+ const preflight=await fetch(base+'/studio/selection-vault',{method:'OPTIONS',headers:{origin,'access-control-request-method':'POST','access-control-request-headers':'authorization,content-type'}});
+ assert.equal(preflight.status,204);assert.equal(preflight.headers.get('access-control-allow-origin'),origin);
+ for(const path of ['/studio/selection-vault-create','/STUDIO/selection-vault-create'])assert.equal((await request(path,{origin:'https://foreign.example',authorization:'Bearer '+token})).status,403);
+ assert.equal((await request('/studio/selection-vault-create',{origin})).status,401);
+ assert.equal((await request('/studio/selection-vault-create',{origin,authorization:'Bearer invalid'})).status,401);
+ assert.equal(provider.providerRequests.length,0);
  // Test-only auth driver calls the real application auth transport. No runtime globals or source rewrites.
  await mkdir(resolve(root,'studio'),{recursive:true});
  await writeFile(entry,'<!doctype html><html><body><div id="root"></div><script type="module" src="/studio-browser-court.jsx"></script></body></html>');
@@ -46,7 +65,7 @@ import App from './src/App.jsx';
 import {setMovieMentorCreatorAuthState,clearMovieMentorCreatorAuthState} from './src/components/studio/mentor/MovieMentorCreatorAuthenticationTransport.js';
 function Driver(){return <><button onClick={()=>setMovieMentorCreatorAuthState({isLoaded:true,isSignedIn:true,getToken:async()=>${JSON.stringify(token)}})}>Authenticate test session</button><button onClick={clearMovieMentorCreatorAuthState}>Sign out test session</button><App/></>}
 createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></BrowserRouter>);`);
- vite=spawn(process.execPath,[resolve(root,'node_modules/vite/bin/vite.js'),'--host','127.0.0.1','--port','4173','--strictPort'],{cwd:root,env:{...process.env,VITE_API_BASE_URL:'http://127.0.0.1:'+server.address().port},stdio:'inherit'});
+ vite=spawn(process.execPath,[resolve(root,'node_modules/vite/bin/vite.js'),'--host','127.0.0.1','--port','4173','--strictPort'],{cwd:root,env:{...process.env,VITE_API_BASE_URL:'http://127.0.0.1:'+backendPort},stdio:'inherit'});
  const url='http://127.0.0.1:4173/studio/';
  let ready=false;for(let i=0;i<100;i++){try{if((await fetch(url)).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,100))}
  assert.equal(ready,true,'Vite did not start');
@@ -128,11 +147,11 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
  assert.equal((await db.collection('projects').findOne({_id:filmB})).state.sessionHandoff,undefined);
  assert.equal(persistedProject.state.conversationMessages[0].text,'Film A opening scene');
  const reloadTrace=[],failedRequests=[];
- const failed=request=>{const u=new URL(request.url());if(u.port===String(server.address().port)&&u.pathname.startsWith('/studio/'))failedRequests.push({path:u.pathname,error:request.failure()?.errorText||'unknown'});};
+ const failed=request=>{const u=new URL(request.url());if(u.port===String(backendPort)&&u.pathname.startsWith('/studio/'))failedRequests.push({path:u.pathname,error:request.failure()?.errorText||'unknown'});};
  page.on('requestfailed',failed);
  const observe=async response=>{
   const u=new URL(response.url());
-  if(u.port!==String(server.address().port)||!u.pathname.startsWith('/studio/'))return;
+  if(u.port!==String(backendPort)||!u.pathname.startsWith('/studio/'))return;
   try{const body=await response.json();reloadTrace.push({path:u.pathname,status:response.status(),ok:body?.ok,reason:body?.reason,projectId:body?.projectId,activeProjectId:body?.activeProjectId,revision:body?.revision,recovered:body?.recovered});}catch{reloadTrace.push({path:u.pathname,status:response.status()})}
  };
  page.on('response',observe);
@@ -200,10 +219,16 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
  console.log('GREEN APPLICATION_STUDIO_BROWSER_VERIFIED_HANDOFF_FRESH_SESSION_AND_SIGNOUT');
  console.log('GREEN APPLICATION_STUDIO_BROWSER_SAVED_FILM_DISCOVERY_SELECTION_RELOAD');
  console.log('GREEN APPLICATION_STUDIO_BROWSER_DURABLE_MOVIE_TITLES_RELOAD_RENAME_ISOLATION');
+ const foreignRaw=enc({alg:'RS256',typ:'JWT',cat:'cl_B7d4PD111AAA'})+'.'+enc({sub:'foreign-browser-owner',iss:issuer,aud:audience,azp:party,sid:'foreign-session',iat:now,nbf:now-1,exp:now+900});
+ const foreignToken=foreignRaw+'.'+sign('RSA-SHA256',Buffer.from(foreignRaw),privateKey).toString('base64url');
+ assert.equal((await (await request('/studio/read',{origin,authorization:'Bearer '+foreignToken},{projectId:filmA})).json()).ok,false);
+ assert.equal((await request('/studio/native-conversation-settle',{origin,authorization:'Bearer '+token},{projectId:filmA})).status,404);
+ assert.equal(provider.providerRequests.length,10);
+ console.log('GREEN APPLICATION_STUDIO_ACTUAL_SERVER_ENTRYPOINT_ORIGIN_AUTH_AND_CANONICAL_BROWSER');
 }finally{
  if(browser)await browser.close();
  if(vite){vite.kill('SIGTERM');await new Promise(r=>vite.once('exit',r))}
- if(server)await new Promise(r=>server.close(r));
+ if(server)await stopChild(server);
  if(provider)await new Promise(r=>provider.providerServer.close(r));
  await mongoose.disconnect();await Promise.allSettled([unlink(entry),unlink(jsx)]);await rmdir(resolve(root,'studio')).catch(()=>{});
 }
