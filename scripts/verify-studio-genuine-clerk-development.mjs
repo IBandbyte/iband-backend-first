@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { createServer } from 'node:http';
-import { setupClerkTestingToken } from '@clerk/testing/playwright';
+import { clerkSetup, setupClerkTestingToken } from '@clerk/testing/playwright';
 import {createClerkClient} from '@clerk/backend';
 import {createMovieMentorProductionAuthenticationComposition,isMovieMentorProductionAuthenticationOwnerProof} from '../ai/MovieMentorProductionAuthenticationComposition.js';
 import {createConfiguredClerkSessionAuthority,bindClerkSessionVerification} from '../ai/studio-authority/MovieMentorClerkSessionAuthority.mjs';
@@ -37,8 +37,12 @@ async function verify(){
   browser=await chromium.launch({headless:true});
   const page=await browser.newPage();
   process.env.CLERK_SECRET_KEY=key;
+  process.env.CLERK_PUBLISHABLE_KEY=publishableKey;
+  stage='browser-testing-sdk-setup';
+  await clerkSetup();
   stage='browser-testing-token';
-  await setupClerkTestingToken({page});
+  await setupClerkTestingToken({page,frontendApiUrl:issuer.hostname});
+  stage='browser-navigation';
   await page.goto(origin);
   await page.waitForFunction(()=>!!window.Clerk,{},{timeout:30000});
   stage='browser-clerk-load';
