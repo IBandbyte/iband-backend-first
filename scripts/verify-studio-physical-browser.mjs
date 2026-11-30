@@ -19,6 +19,9 @@ const env={MOVIE_MENTOR_CLERK_JWT_KEY:publicKey,MOVIE_MENTOR_CLERK_AUTHORIZED_PA
 const enc=x=>Buffer.from(JSON.stringify(x)).toString('base64url'),now=Math.floor(Date.now()/1000);
 const raw=enc({alg:'RS256',typ:'JWT',cat:'cl_B7d4PD111AAA'})+'.'+enc({sub:'browser-owner',iss:issuer,aud:audience,azp:party,sid:'browser-session',iat:now,nbf:now-1,exp:now+900});
 const token=raw+'.'+sign('RSA-SHA256',Buffer.from(raw),privateKey).toString('base64url');
+const renewalRaw=enc({alg:'RS256',typ:'JWT',cat:'cl_B7d4PD111AAA'})+'.'+enc({sub:'browser-owner',iss:issuer,aud:audience,azp:party,sid:'browser-session',jti:'renewed',iat:now,nbf:now-1,exp:now+1200});
+const renewedToken=renewalRaw+'.'+sign('RSA-SHA256',Buffer.from(renewalRaw),privateKey).toString('base64url');
+assert.notEqual(renewedToken,token);
 const root=resolve('frontend'),entry=resolve(root,'studio-court-vite.config.mjs'),jsx=resolve(root,'studio-clerk-court.jsx');
 let server,provider,browser,vite,backendPort;
 async function freePort(){const listener=net.createServer();await new Promise((r,j)=>{listener.once('error',j);listener.listen(0,'127.0.0.1',r)});const port=listener.address().port;await new Promise(r=>listener.close(r));return port;}
@@ -72,12 +75,12 @@ export function useAuth(){return useContext(Context);}
 export function ClerkProvider({children,publishableKey}){
  if(publishableKey!=='pk_test_isolated_entrypoint')throw Error('fixture key required');
  const [signed,setSigned]=useState(false),[generation,setGeneration]=useState(0);
- const pending=useRef([]),released=useRef(false);
- const getToken=useMemo(()=>()=>released.current?Promise.resolve(${JSON.stringify(token)}):new Promise(resolve=>pending.current.push(resolve)),[generation]);
+ const pending=useRef([]),released=useRef(false),currentToken=useRef(${JSON.stringify(token)});
+ const getToken=useMemo(()=>()=>released.current?Promise.resolve(currentToken.current):new Promise(resolve=>pending.current.push(resolve)),[generation]);
  const value=useMemo(()=>({isLoaded:true,isSignedIn:signed,getToken}),[signed,getToken]);
  const [effects,setEffects]=useState(0);
  useEffect(()=>{setEffects(n=>n+1);return ()=>{}},[]);
- return <Context.Provider value={value}><div aria-label="Controlled Clerk fixture"><output aria-label="StrictMode effect count">{effects}</output><button onClick={()=>{released.current=false;setGeneration(n=>n+1);setSigned(true)}}>Authenticate test session</button><button onClick={()=>setSigned(false)}>Sign out test session</button><button onClick={()=>{released.current=true;const batch=pending.current.splice(0);for(const release of batch)release(${JSON.stringify(token)});}}>Release test credential</button><button onClick={()=>setGeneration(n=>n+1)}>Rotate test session</button><output aria-label="Pending test token count">{/* count polled by test through a DOM event below */}</output></div>{children}</Context.Provider>;
+ return <Context.Provider value={value}><div aria-label="Controlled Clerk fixture"><output aria-label="StrictMode effect count">{effects}</output><button onClick={()=>{released.current=false;setGeneration(n=>n+1);setSigned(true)}}>Authenticate test session</button><button onClick={()=>setSigned(false)}>Sign out test session</button><button onClick={()=>{released.current=true;const batch=pending.current.splice(0);for(const release of batch)release(currentToken.current);}}>Release test credential</button><button onClick={()=>{currentToken.current=${JSON.stringify(renewedToken)};}}>Rotate test session</button><output aria-label="Pending test token count">{/* count polled by test through a DOM event below */}</output></div>{children}</Context.Provider>;
 }
 `);
  vite=spawn(process.execPath,[resolve(root,'node_modules/vite/bin/vite.js'),'--config',entry,'--host','127.0.0.1','--port','4173','--strictPort'],{cwd:root,env:{PATH:process.env.PATH,HOME:process.env.HOME,VITE_CLERK_PUBLISHABLE_KEY:'pk_test_isolated_entrypoint',VITE_API_BASE_URL:'http://127.0.0.1:'+backendPort},stdio:'inherit'});
@@ -218,6 +221,18 @@ export function ClerkProvider({children,publishableKey}){
  assert.equal(await handoffPanel.getByLabel('Last creator message',{exact:true}).textContent(),'Film A continuation');
  assert.equal(provider.providerRequests.length,10);
  assert.equal((await entitlements.findOne({principalId:'browser-owner'})).consumedUnits,2);
+ // Rotate the token without changing Clerk's getToken function identity.
+ const beforeRotation=await db.collection('projects').findOne({_id:filmA});
+ const priorSession=await sessionIdentity.textContent();
+ await page.getByRole('button',{name:'Rotate test session',exact:true}).click();
+ await page.getByRole('button',{name:'Find my saved movies',exact:true}).click();
+ await page.waitForFunction(previous=>{const id=document.querySelector('[aria-label="Creator browser session identity"]')?.textContent;return Boolean(id&&id!==previous)},priorSession);
+ await conversation.getByText('Film A continuation',{exact:false}).waitFor();
+ assert.equal(await selected.textContent(),filmA);
+ assert.deepEqual(await db.collection('projects').findOne({_id:filmA}),beforeRotation);
+ assert.equal(provider.providerRequests.length,10);
+ assert.equal((await entitlements.findOne({principalId:'browser-owner'})).consumedUnits,2);
+ console.log('GREEN APPLICATION_STUDIO_BROWSER_RENEWED_CREDENTIAL_RECOMPOSITION_NO_REPLAY');
  const beforeRename=await db.collection('projects').findOne({_id:filmA});
  await saveTitle('Midnight Door Revised');
  assert.equal(await selected.textContent(),filmA);

@@ -32,6 +32,16 @@ try{
  const [v,w]=await Promise.all([a.vault.create({token:owner}),a.vault.create({token:owner})]);
  assert.equal(v.ok,true);assert.equal(w.ok,true);assert.equal(v.vaultId,w.vaultId);
  const projectId=v.vaultId;
+ const renewed=token('owner',{jti:'renewed-token',exp:now+900});
+ assert.notEqual(renewed,owner);
+ assert.equal(await a.authenticateOwner(renewed),'owner');
+ assert.equal((await a.vault.resolve({token:renewed})).vaultId,projectId);
+ for(const bad of [token('owner',{azp:'https://foreign.example'}),token('owner',{azp:undefined}),token('owner',{nbf:now+300}),token('owner',{iat:now+300}),token('owner',{exp:now-1}),token('owner',{sid:undefined,jti:undefined}),token('owner',{aud:undefined}),token('owner',{iss:undefined})]){
+  assert.equal(await a.authenticateOwner(bad),null);
+  assert.equal((await a.vault.resolve({token:bad})).ok,false);
+ }
+ assert.equal(await a.provenance.ledger.countDocuments({projectId}),1);
+ console.log('GREEN APPLICATION_STUDIO_PINNED_CREDENTIAL_CLAIMS_EXPIRY_AND_RENEWAL');
  assert.equal((await a.selection.read({token:foreign,projectId})).ok,false);
  assert.equal((await a.vault.resolve({token:foreign})).ok,false);
  assert.equal(await a.provenance.ledger.countDocuments({projectId}),1);
@@ -55,6 +65,7 @@ try{
  console.log('GREEN APPLICATION_STUDIO_UNOWNED_NATIVE_REGISTRATION_DENIED');
  assert.equal((await a.vault.revoke({token:owner})).ok,true);
  assert.equal((await b.vault.resolve({token:owner})).ok,false);
+ assert.equal((await b.vault.resolve({token:renewed})).ok,false);
  assert.equal(await b.gate.readAdmission({token:owner,projectId,operationId:'admit',fence:admitted.fence}),null);
  console.log('GREEN APPLICATION_STUDIO_DURABLE_REVOCATION');
  // Independent authenticated owner for the canonical film lifecycle.
