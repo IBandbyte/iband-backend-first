@@ -35,9 +35,9 @@ jobs:
       - name: Pin application frontend
         run: |
           git init frontend
-          git -C frontend fetch --depth=1 https://github.com/IBandbyte/Iband-frontend-first.git 1e4c0f306781d232bafde62f759c1d58dd97ec8d
+          git -C frontend fetch --depth=1 https://github.com/IBandbyte/Iband-frontend-first.git 958c9b0f18848d1fb843cafd4a709f62f42f9954
           git -C frontend checkout --detach FETCH_HEAD
-          test "$(git -C frontend rev-parse HEAD)" = 1e4c0f306781d232bafde62f759c1d58dd97ec8d
+          test "$(git -C frontend rev-parse HEAD)" = 958c9b0f18848d1fb843cafd4a709f62f42f9954
       - name: Install browser and frontend dependencies
         run: |
           npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright

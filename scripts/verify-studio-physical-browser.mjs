@@ -81,7 +81,12 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
  await handoffPanel.waitFor();
  assert.equal(await handoffPanel.getByLabel('Last creator message',{exact:true}).textContent(),firstHandoff.value.lastCreatorMessage);
  assert.equal(await handoffPanel.getByLabel('Last mentor response',{exact:true}).textContent(),firstHandoff.value.lastMentorResponse);
+ const savedPicker=page.getByRole('combobox',{name:'Your saved movie projects',exact:true});
+ const savedIds=()=>savedPicker.locator('option').evaluateAll(options=>options.map(o=>o.value).filter(Boolean));
  const filmB=await create();
+ await page.getByRole('button',{name:'Find my saved movies',exact:true}).click();
+ await page.waitForFunction(()=>document.querySelector('[aria-label="Your saved movie projects"]')?.options.length===3);
+ assert.deepEqual(new Set(await savedIds()),new Set([filmA,filmB]));
  assert.equal(await handoffPanel.count(),0);assert.notEqual(filmB,filmA);
  assert.equal(await conversation.getByText('Film A opening scene',{exact:false}).count(),0);
  assert.equal((await db.collection('projects').findOne({_id:filmB})).state.conversationMessages.length,0);
@@ -136,7 +141,22 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
  await handoffPanel.waitFor();
  assert.equal(await handoffPanel.getByLabel('Last creator message',{exact:true}).textContent(),'Film A continuation');
  assert.equal(await sessionIdentity.textContent(),reloadedSession);
+ await page.waitForFunction(()=>document.querySelector('[aria-label="Your saved movie projects"]')?.options.length===3);
+ assert.deepEqual(new Set(await savedIds()),new Set([filmA,filmB]));
+ await savedPicker.selectOption(filmB);
+ await page.getByRole('button',{name:'Open saved movie',exact:true}).click();
+ await page.waitForFunction(id=>document.querySelector('[aria-label="Selected film identity"]')?.textContent===id,filmB);
+ assert.equal(await handoffPanel.count(),0);
+ assert.equal(await conversation.getByText('Film A opening scene',{exact:false}).count(),0);
+ await savedPicker.selectOption(filmA);
+ await page.getByRole('button',{name:'Open saved movie',exact:true}).click();
+ await conversation.getByText('Film A continuation',{exact:false}).waitFor();
+ assert.equal(await selected.textContent(),filmA);
+ assert.equal(await handoffPanel.getByLabel('Last creator message',{exact:true}).textContent(),'Film A continuation');
+ assert.equal(provider.providerRequests.length,10);
+ assert.equal((await entitlements.findOne({principalId:'browser-owner'})).consumedUnits,2);
  await page.getByRole('button',{name:'Sign out test session'}).click();await locked.waitFor();
+ assert.equal(await savedPicker.count(),0);
  assert.equal(await handoffPanel.count(),0);
  assert.equal(await sessionIdentity.count(),0);
  console.log('GREEN APPLICATION_STUDIO_BROWSER_DOCUMENT_RELOAD_CONTINUATION_EXACTLY_ONCE');
@@ -150,6 +170,7 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
  assert.equal((await db.collection('projects').findOne({_id:filmB})).state.sessionHandoff,undefined);
  console.log('GREEN APPLICATION_STUDIO_MIGRATED_CONTINUITY_DURABLE_HANDOFF_AND_FILM_ISOLATION');
  console.log('GREEN APPLICATION_STUDIO_BROWSER_VERIFIED_HANDOFF_FRESH_SESSION_AND_SIGNOUT');
+ console.log('GREEN APPLICATION_STUDIO_BROWSER_SAVED_FILM_DISCOVERY_SELECTION_RELOAD');
 }finally{
  if(browser)await browser.close();
  if(vite){vite.kill('SIGTERM');await new Promise(r=>vite.once('exit',r))}
