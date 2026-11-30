@@ -67,6 +67,13 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
  const filmA=await create();assert.match(filmA,/^movie-project-/);
  await send('Film A opening scene');
  assert.equal(provider.providerRequests.length,5);assert.equal((await entitlements.findOne({principalId:'browser-owner'})).consumedUnits,1);
+ const original=await db.collection('projects').findOne({_id:filmA});
+ const firstHandoff=original.state.sessionHandoff;
+ assert.equal(firstHandoff.projectId,filmA);
+ assert.equal(firstHandoff.creatorTurnId,original.state.conversationMessages[0].id);
+ assert.equal(firstHandoff.value.lastCreatorMessage,original.state.conversationMessages[0].text);
+ assert.equal(firstHandoff.value.lastMentorResponse,original.state.conversationMessages[1].text);
+ assert.equal(firstHandoff.revision,original.revision);
  const filmB=await create();assert.notEqual(filmB,filmA);
  assert.equal(await conversation.getByText('Film A opening scene',{exact:false}).count(),0);
  assert.equal((await db.collection('projects').findOne({_id:filmB})).state.conversationMessages.length,0);
@@ -86,6 +93,9 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
  const persistedSelection=await authority.selection.read({token,projectId:persisted.vaultId});
  assert.equal(persistedSelection.activeProjectId,filmA);
  const persistedProject=await db.collection('projects').findOne({_id:filmA,ownerId:'browser-owner'});
+ assert.deepEqual(persistedProject.state.sessionHandoff,firstHandoff);
+ assert.deepEqual(persistedProject.state.conversationMessages,original.state.conversationMessages);
+ assert.equal((await db.collection('projects').findOne({_id:filmB})).state.sessionHandoff,undefined);
  assert.equal(persistedProject.state.conversationMessages[0].text,'Film A opening scene');
  const reloadTrace=[],failedRequests=[];
  const failed=request=>{const u=new URL(request.url());if(u.port===String(server.address().port)&&u.pathname.startsWith('/studio/'))failedRequests.push({path:u.pathname,error:request.failure()?.errorText||'unknown'});};
@@ -111,6 +121,15 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
  assert.equal((await db.collection('projects').findOne({_id:filmB})).state.conversationMessages.length,0);
  await page.getByRole('button',{name:'Sign out test session'}).click();await locked.waitFor();
  console.log('GREEN APPLICATION_STUDIO_BROWSER_DOCUMENT_RELOAD_CONTINUATION_EXACTLY_ONCE');
+ const continued=await db.collection('projects').findOne({_id:filmA});
+ assert.deepEqual(continued.state.conversationMessages.slice(0,2),original.state.conversationMessages);
+ assert.equal(continued.state.sessionHandoff.projectId,filmA);
+ assert.equal(continued.state.sessionHandoff.creatorTurnId,continued.state.conversationMessages[2].id);
+ assert.equal(continued.state.sessionHandoff.value.lastCreatorMessage,'Film A continuation');
+ assert.equal(continued.state.sessionHandoff.value.lastMentorResponse,continued.state.conversationMessages[3].text);
+ assert.equal(continued.state.sessionHandoff.revision,continued.revision);
+ assert.equal((await db.collection('projects').findOne({_id:filmB})).state.sessionHandoff,undefined);
+ console.log('GREEN APPLICATION_STUDIO_MIGRATED_CONTINUITY_DURABLE_HANDOFF_AND_FILM_ISOLATION');
 }finally{
  if(browser)await browser.close();
  if(vite){vite.kill('SIGTERM');await new Promise(r=>vite.once('exit',r))}

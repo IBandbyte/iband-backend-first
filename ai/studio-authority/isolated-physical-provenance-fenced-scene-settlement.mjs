@@ -96,7 +96,9 @@ export function createPhysicalProvenanceFencedSceneSettlement({client,gate,proje
    const locked=await gate.states.updateOne({_id:vault._id,revision:vault.revision,revoked:false,'state.content.activeProjectId':projectId},{$inc:{conversationSelectionFence:1}},{session});
    if(locked.modifiedCount!==1)throw Error('conversation-selection-race');
    if(prior)return {ok:true,replay:true,projectId,operationId,creatorTurnId,committedRevision:prior.revision,serverCommitId:prior.commitId};
-   const content={...project.state,conversationMessages:[...project.state.conversationMessages,creatorMessage,mentorMessage]},revision=expectedRevision+1;
+   const revision=expectedRevision+1;
+   const handoff={projectId,creatorTurnId,operationId,revision,value:{lastCreatorMessage:creatorMessage.text,lastMentorResponse:mentorMessage.text}};
+   const content={...project.state,conversationMessages:[...project.state.conversationMessages,creatorMessage,mentorMessage],...(canonical.strictCanonicalConversation===true?{sessionHandoff:handoff}:{})};
    const entry={id:randomUUID(),status:'pending',committedStateVersion:outbox.length+1,snapshotDigest:digest({content,revision})};
    const next={...canonical.state,content,durablePublicationOutbox:[...outbox,entry]};
    const p=await projects.updateOne({_id:projectId,ownerId,revision:expectedRevision},{$set:{revision,state:content}},{session});
