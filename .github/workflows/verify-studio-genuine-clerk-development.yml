@@ -18,6 +18,8 @@ jobs:
         with:
           node-version: '22'
       - run: npm install --no-package-lock --ignore-scripts --no-audit --no-fund
+      - run: npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright @clerk/testing
+      - run: npx playwright install --with-deps chromium
       - name: Verify genuine development credentials and revoke disposable session
         env:
           STUDIO_GENUINE_CLERK_TEST: 'true'
