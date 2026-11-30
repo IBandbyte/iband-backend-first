@@ -81,8 +81,26 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
  await page.reload();
  await locked.waitFor();assert.equal(documents,1);
  assert.equal(await page.evaluate(()=>performance.getEntriesByType('navigation')[0]?.type),'reload');
- await page.getByRole('button',{name:'Authenticate test session'}).click();
- await conversation.getByText('Film A opening scene',{exact:false}).waitFor();
+ const persisted=await authority.vault.resolve({token});
+ assert.equal(persisted.ok,true);
+ const persistedSelection=await authority.selection.read({token,projectId:persisted.vaultId});
+ assert.equal(persistedSelection.activeProjectId,filmA);
+ const persistedProject=await db.collection('projects').findOne({_id:filmA,ownerId:'browser-owner'});
+ assert.equal(persistedProject.state.conversationMessages[0].text,'Film A opening scene');
+ const reloadTrace=[];
+ const observe=async response=>{
+  const u=new URL(response.url());
+  if(u.port!==String(server.address().port)||!u.pathname.startsWith('/studio/'))return;
+  try{const body=await response.json();reloadTrace.push({path:u.pathname,status:response.status(),ok:body?.ok,reason:body?.reason,projectId:body?.projectId,activeProjectId:body?.activeProjectId,revision:body?.revision,recovered:body?.recovered});}catch{reloadTrace.push({path:u.pathname,status:response.status()})}
+ };
+ page.on('response',observe);
+ try{
+  await page.getByRole('button',{name:'Authenticate test session'}).click();
+  await conversation.getByText('Film A opening scene',{exact:false}).waitFor();
+ }catch(error){
+  console.log('PHYSICAL_RELOAD_RECOVERY_EVIDENCE '+JSON.stringify({url:page.url(),documents,trace:reloadTrace,visibleText:(await page.locator('body').innerText()).slice(0,2000),denial:await page.locator('[data-denial-reason]').count()?await page.locator('[data-denial-reason]').getAttribute('data-denial-reason'):null,persistedSelection:persistedSelection.activeProjectId,projectRevision:persistedProject.revision}));
+  throw error;
+ }finally{page.off('response',observe)}
  assert.equal(await selected.textContent(),filmA);
  assert.equal(provider.providerRequests.length,5);assert.equal((await entitlements.findOne({principalId:'browser-owner'})).consumedUnits,1);
  await send('Film A continuation');
