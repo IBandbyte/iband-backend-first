@@ -70,7 +70,7 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
  const filmB=await create();assert.notEqual(filmB,filmA);
  assert.equal(await conversation.getByText('Film A opening scene',{exact:false}).count(),0);
  assert.equal((await db.collection('projects').findOne({_id:filmB})).state.conversationMessages.length,0);
- await page.getByLabel('Film identity').fill(filmA);await page.getByRole('button',{name:'Recover film'}).click();
+ await page.getByRole('textbox',{name:'Film identity',exact:true}).fill(filmA);await page.getByRole('button',{name:'Recover film'}).click();
  await conversation.getByText('Film A opening scene',{exact:false}).waitFor();
  assert.equal(await selected.textContent(),filmA);
  console.log('GREEN APPLICATION_STUDIO_BROWSER_AUTHENTICATED_TWO_FILM_CANONICAL_EXECUTION');
