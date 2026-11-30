@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createClerkSessionAuthority,createConfiguredClerkSessionAuthority} from '../ai/studio-authority/MovieMentorClerkSessionAuthority.mjs';
 import express from 'express';
 import {startIsolatedProvider} from './studio-isolated-provider-fixture.mjs';
 import {MOVIE_MENTOR_INFERENCE_EXECUTION_REQUIRED_UNIQUE_INDEXES as EXECUTION_REQUIRED} from '../ai/MovieMentorInferenceExecutionPhysicalAuthority.js';
@@ -42,6 +43,28 @@ try{
  }
  assert.equal(await a.provenance.ledger.countDocuments({projectId}),1);
  console.log('GREEN APPLICATION_STUDIO_PINNED_CREDENTIAL_CLAIMS_EXPIRY_AND_RENEWAL');
+ // Controlled remote-session boundary, never evidence of a live Clerk call.
+ let remoteStatus='active',remoteOwner='owner',unavailable=false,reads=0;
+ const currentSession=createClerkSessionAuthority({timeoutMs:100,readSession:async id=>{reads++;if(unavailable)throw Error('controlled outage');return {id,userId:remoteOwner,status:remoteStatus,expireAt:Date.now()+60000}}});
+ const remote=await createMovieMentorStudioAuthority({env,sessionAuthority:currentSession});
+ assert.equal(await remote.authenticateOwner(owner),'owner');
+ assert.equal((await remote.vault.resolve({token:renewed})).vaultId,projectId);
+ const count=reads;
+ remoteStatus='revoked';
+ assert.equal(await remote.authenticateOwner(owner),null);
+ assert.equal((await remote.vault.resolve({token:renewed})).ok,false);
+ assert.ok(reads>count);
+ remoteStatus='active';remoteOwner='foreign';
+ assert.equal(await remote.authenticateOwner(owner),null);
+ remoteOwner='owner';unavailable=true;
+ assert.equal(await remote.authenticateOwner(owner),null);
+ assert.equal((await remote.vault.resolve({token:renewed})).ok,false);
+ unavailable=false;
+ assert.equal(await remote.authenticateOwner(token('owner',{sid:undefined,jti:'not-a-session'})),null);
+ assert.equal(await remote.authenticateOwner(renewed),'owner');
+ assert.throws(()=>createConfiguredClerkSessionAuthority({}));
+ assert.equal(await a.provenance.ledger.countDocuments({projectId}),1);
+ console.log('GREEN APPLICATION_STUDIO_CONTROLLED_REMOTE_SESSION_REVOCATION_AND_OUTAGE_DENIAL');
  assert.equal((await a.selection.read({token:foreign,projectId})).ok,false);
  assert.equal((await a.vault.resolve({token:foreign})).ok,false);
  assert.equal(await a.provenance.ledger.countDocuments({projectId}),1);

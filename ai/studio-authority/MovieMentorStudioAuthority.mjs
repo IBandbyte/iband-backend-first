@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import {bindClerkSessionVerification} from './MovieMentorClerkSessionAuthority.mjs';
 import express from 'express';
 import {createHash,randomUUID} from 'node:crypto';
 import {createMovieMentorTurnRouter} from '../../movieMentorTurn.js';
@@ -22,9 +23,10 @@ import {createNativeFilmRegistration} from './isolated-native-film-registration.
 import {createStudioVaultExpressRouter} from './isolated-studio-vault-express-router.mjs';
 
 // Explicit initialization only. No production mount or connection side effect.
-export async function createMovieMentorStudioAuthority({connection=mongoose.connection,env=process.env}={}){
+export async function createMovieMentorStudioAuthority({connection=mongoose.connection,env=process.env,sessionAuthority=null}={}){
  const auth=createMovieMentorProductionAuthenticationComposition({env});
  if(!auth.ready||!isMovieMentorProductionAuthenticationOwnerProof(auth,auth.getStatus()))throw Error('studio-authentication-unavailable');
+ const verifyCredential=sessionAuthority?bindClerkSessionVerification(auth.verifyCredential,sessionAuthority):auth.verifyCredential;
  if(connection!==mongoose.connection)throw Error('studio-ownership-connection-mismatch');
  const {db,client}=createMovieMentorCanonicalAtomicMongoConnection(connection);
  const ownershipAuthority=createMovieMentorProjectOwnershipAuthority();
@@ -32,7 +34,7 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
  async function authenticateOwner(token){
   if(typeof token!=='string'||!token||/\s/.test(token))return null;
   try{
-   const principal=await deriveMovieMentorPrincipal({request:{headers:{authorization:'Bearer '+token}},verifyCredential:auth.verifyCredential,expectedIssuer:auth.expectedIssuer,expectedAudience:auth.expectedAudience});
+   const principal=await deriveMovieMentorPrincipal({request:{headers:{authorization:'Bearer '+token}},verifyCredential,expectedIssuer:auth.expectedIssuer,expectedAudience:auth.expectedAudience});
    return principal.authenticated===true?principal.principalId:null;
   }catch{return null}
  }
@@ -55,7 +57,7 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
  await ownerships.createIndex({projectId:1},{unique:true});
  await ownerships.createIndex({establishmentAuthorityId:1},{unique:true});
  const atomicAccept=await createMovieMentorCreatorStateAtomicComposition({client,db}).atomicCreatorStateReadiness();
- const nativeCreation=createMovieMentorNativeProjectCreationAuthority({verifyCredential:auth.verifyCredential,expectedIssuer:auth.expectedIssuer,expectedAudience:auth.expectedAudience,ownershipAuthority});
+ const nativeCreation=createMovieMentorNativeProjectCreationAuthority({verifyCredential,expectedIssuer:auth.expectedIssuer,expectedAudience:auth.expectedAudience,ownershipAuthority});
  const registration=createNativeFilmRegistration({client,states:provenance.states,ledger:provenance.ledger,bindings,projects,ownershipAuthority,authenticateOwner,canonicalEnabled:()=>true,canonicalCreatorStates});
  // Internal application service only; do not expose until strict execution transport is integrated.
  async function establishAndRegister({token,projectId,identity}={}){
@@ -70,7 +72,7 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
   if(!execution.ready||!accounting.ready||!isMovieMentorProductionInferenceExecutionOwnerProof(execution,execution.getStatus())||execution.getStatus().fullExecutionAuthority!==true||!isMovieMentorProductionInferenceSettlementOwnerProof(accounting,accounting.getStatus()))throw Error('canonical-execution-unavailable');
   const spend=createMovieMentorProductionInferenceSpendComposition();
   if(!spend.ready||!isMovieMentorProductionInferenceSpendOwnerProof(spend,spend.getStatus()))throw Error('canonical-spend-unavailable');
-  const requestAuthority=createMovieMentorCreatorRequestAuthority({verifyCredential:auth.verifyCredential,expectedIssuer:auth.expectedIssuer,expectedAudience:auth.expectedAudience,ownershipAuthority});
+  const requestAuthority=createMovieMentorCreatorRequestAuthority({verifyCredential,expectedIssuer:auth.expectedIssuer,expectedAudience:auth.expectedAudience,ownershipAuthority});
   const strict=publication.strictAuthority({execution:execution.authority,accounting:accounting.authority});
   const router=express.Router();
   // No public generic turn route: only the authenticated, durably bound input reaches it.

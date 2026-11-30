@@ -1,0 +1,29 @@
+import {createClerkClient} from '@clerk/backend';
+// No positive cache: every authority evaluation observes current remote session state.
+export function createClerkSessionAuthority({readSession,timeoutMs=4000}={}){
+ if(typeof readSession!=='function'||!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>10000)throw Error('clerk-session-authority-unconfigured');
+ return Object.freeze({async assertActive(evidence){
+  if(evidence?.verified!==true||typeof evidence.subject!=='string'||!evidence.subject||typeof evidence.sessionReference!=='string'||!evidence.sessionReference||Date.parse(evidence.expiresAt)<=Date.now())throw Error('clerk-session-denied');
+  let timer,session;
+  try{session=await Promise.race([Promise.resolve().then(()=>readSession(evidence.sessionReference)),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('clerk-session-unavailable')),timeoutMs)})]);}
+  catch{throw Error('clerk-session-unavailable')}finally{clearTimeout(timer)}
+  if(!session||session.id!==evidence.sessionReference||session.userId!==evidence.subject||session.status!=='active'||!Number.isFinite(session.expireAt)||session.expireAt<=Date.now()||Date.parse(evidence.expiresAt)<=Date.now())throw Error('clerk-session-denied');
+  return evidence;
+ }});
+}
+export function createConfiguredClerkSessionAuthority(env=process.env){
+ const key=typeof env.MOVIE_MENTOR_CLERK_SECRET_KEY==='string'?env.MOVIE_MENTOR_CLERK_SECRET_KEY.trim():'';
+ if(!/^sk_(test|live)_\S+$/.test(key))throw Error('clerk-session-authority-unconfigured');
+ const client=createClerkClient({secretKey:key});
+ return createClerkSessionAuthority({readSession:id=>client.sessions.getSession(id)});
+}
+export function bindClerkSessionVerification(verifyCredential,sessionAuthority){
+ if(typeof verifyCredential!=='function'||typeof sessionAuthority?.assertActive!=='function')throw Error('clerk-session-authority-unconfigured');
+ return async input=>{
+  const evidence=await verifyCredential(input);
+  // Require the actual signed sid, not the offline verifier's jti fallback.
+  const claims=JSON.parse(Buffer.from(input.credential.split('.')[1],'base64url').toString('utf8'));
+  if(typeof claims.sid!=='string'||!claims.sid||claims.sid!==evidence.sessionReference)throw Error('clerk-session-denied');
+  return sessionAuthority.assertActive(evidence);
+ };
+}

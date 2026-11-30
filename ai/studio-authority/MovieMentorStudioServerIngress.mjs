@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import {createConfiguredClerkSessionAuthority} from './MovieMentorClerkSessionAuthority.mjs';
 import {createMovieMentorStudioAuthority} from './MovieMentorStudioAuthority.mjs';
 import {createMovieMentorCanonicalAtomicMongoConnection} from '../MovieMentorCreatorStateCanonicalMongoConnection.js';
 import {createMovieMentorProductionAuthenticationComposition,isMovieMentorProductionAuthenticationOwnerProof} from '../MovieMentorProductionAuthenticationComposition.js';
@@ -22,7 +23,9 @@ export async function mountMovieMentorStudioServerIngress({app,browserOriginAuth
     const indexes=await db.collection(collection).indexes();
     if(!indexes.some(i=>i.unique===true&&JSON.stringify(i.key)===JSON.stringify(key)&&!i.sparse&&!i.partialFilterExpression))throw Error('studio-index-readiness-unproven');
    }
-   const authority=await createMovieMentorStudioAuthority({connection:mongoose.connection,env});
+   const sessionAuthority=env.MOVIE_MENTOR_CLERK_SESSION_POLICY==='remote-required'?createConfiguredClerkSessionAuthority(env):null;
+   if(env.MOVIE_MENTOR_CLERK_SESSION_POLICY && env.MOVIE_MENTOR_CLERK_SESSION_POLICY!=='remote-required')throw Error('studio-session-policy-invalid');
+   const authority=await createMovieMentorStudioAuthority({connection:mongoose.connection,env,sessionAuthority});
    const composed=authority.canonicalExecution();
    app.use('/studio',async(req,res,next)=>{
     res.set('Cache-Control','no-store');
