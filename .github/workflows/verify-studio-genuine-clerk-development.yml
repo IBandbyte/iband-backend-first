@@ -1,6 +1,9 @@
 name: Genuine Clerk Development Session Verification
 on:
   workflow_dispatch:
+  push:
+    branches: [verify/christmas-studio-backend-authority]
+    paths: ['scripts/verify-studio-genuine-clerk-development.mjs', '.github/workflows/verify-studio-genuine-clerk-development.yml']
 permissions:
   contents: read
 jobs:
@@ -24,5 +27,4 @@ jobs:
           MOVIE_MENTOR_AUDIENCE: ${{ vars.MOVIE_MENTOR_AUDIENCE }}
           MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON: ${{ vars.MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON }}
           STUDIO_CLERK_TEST_USER_ID: ${{ secrets.STUDIO_CLERK_TEST_USER_ID }}
-          STUDIO_CLERK_TEST_JWT_TEMPLATE: ${{ vars.STUDIO_CLERK_TEST_JWT_TEMPLATE }}
         run: node scripts/verify-studio-genuine-clerk-development.mjs
