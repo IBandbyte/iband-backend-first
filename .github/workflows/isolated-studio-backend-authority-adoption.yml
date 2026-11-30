@@ -32,3 +32,18 @@ jobs:
         env:
           MOVIE_MENTOR_ISOLATED_MONGO_URI: mongodb://127.0.0.1:27017/studio_authority_adoption?replicaSet=rs0
         run: node scripts/verify-movie-mentor-studio-authority-adoption.mjs
+      - name: Pin application frontend
+        run: |
+          git init frontend
+          git -C frontend fetch --depth=1 https://github.com/IBandbyte/Iband-frontend-first.git 4b86430029cf2bd3eced9c7cdb8ae3f42187d63f
+          git -C frontend checkout --detach FETCH_HEAD
+          test "$(git -C frontend rev-parse HEAD)" = 4b86430029cf2bd3eced9c7cdb8ae3f42187d63f
+      - name: Install browser and frontend dependencies
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright
+          npm install --prefix frontend --no-package-lock --ignore-scripts --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Physical pinned application browser authority
+        env:
+          MOVIE_MENTOR_ISOLATED_MONGO_URI: mongodb://127.0.0.1:27017/studio_browser_acceptance?replicaSet=rs0
+        run: node scripts/verify-studio-physical-browser.mjs
