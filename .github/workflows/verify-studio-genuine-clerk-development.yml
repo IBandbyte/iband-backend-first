@@ -1,0 +1,28 @@
+name: Genuine Clerk Development Session Verification
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  genuine-clerk:
+    if: github.ref == 'refs/heads/verify/christmas-studio-backend-authority'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: studio-clerk-development
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-package-lock --ignore-scripts --no-audit --no-fund
+      - name: Verify genuine development credentials and revoke disposable session
+        env:
+          STUDIO_GENUINE_CLERK_TEST: 'true'
+          MOVIE_MENTOR_CLERK_SECRET_KEY: ${{ secrets.MOVIE_MENTOR_CLERK_SECRET_KEY }}
+          MOVIE_MENTOR_CLERK_JWT_KEY: ${{ secrets.MOVIE_MENTOR_CLERK_JWT_KEY }}
+          MOVIE_MENTOR_CLERK_ISSUER: ${{ vars.MOVIE_MENTOR_CLERK_ISSUER }}
+          MOVIE_MENTOR_AUDIENCE: ${{ vars.MOVIE_MENTOR_AUDIENCE }}
+          MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON: ${{ vars.MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON }}
+          STUDIO_CLERK_TEST_USER_ID: ${{ secrets.STUDIO_CLERK_TEST_USER_ID }}
+          STUDIO_CLERK_TEST_JWT_TEMPLATE: ${{ vars.STUDIO_CLERK_TEST_JWT_TEMPLATE }}
+        run: node scripts/verify-studio-genuine-clerk-development.mjs
