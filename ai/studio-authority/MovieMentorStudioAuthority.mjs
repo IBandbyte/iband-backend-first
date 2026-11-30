@@ -1,4 +1,7 @@
 import mongoose from 'mongoose';
+import {createMovieMentorNativeProjectCreationAuthority} from '../MovieMentorNativeProjectCreationAuthority.js';
+import {createMovieMentorCreatorStateAtomicComposition} from '../MovieMentorCreatorStateAtomicComposition.js';
+import {CREATOR_STATE_COLLECTION,CREATOR_STATE_OPERATION_COLLECTION} from '../MovieMentorCreatorStateAtomicReadiness.js';
 import {deriveMovieMentorPrincipal} from '../MovieMentorDeterministicPrincipalAdapter.js';
 import {createMovieMentorProductionAuthenticationComposition,isMovieMentorProductionAuthenticationOwnerProof} from '../MovieMentorProductionAuthenticationComposition.js';
 import {createMovieMentorCanonicalAtomicMongoConnection} from '../MovieMentorCreatorStateCanonicalMongoConnection.js';
@@ -34,8 +37,22 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
  await gate.grants.createIndex({grantId:1},{unique:true});
  await gate.admissions.createIndex({projectId:1,operationId:1},{unique:true});
  await selection.receipts.createIndex({projectId:1,operationId:1},{unique:true});
- // Native registration stays inaccessible until the canonical execution store is integrated.
- const registration=createNativeFilmRegistration({client,states:provenance.states,ledger:provenance.ledger,bindings,projects,ownershipAuthority,authenticateOwner,canonicalEnabled:()=>true,canonicalCreatorStates:null});
+ const canonicalCreatorStates=db.collection(CREATOR_STATE_COLLECTION);
+ await canonicalCreatorStates.createIndex({projectId:1},{unique:true,partialFilterExpression:{projectId:{$type:'string'}}});
+ await db.collection(CREATOR_STATE_OPERATION_COLLECTION).createIndex({projectId:1,principalId:1,operationId:1},{unique:true});
+ const ownerships=db.collection('movie_mentor_project_ownership');
+ await ownerships.createIndex({projectId:1},{unique:true});
+ await ownerships.createIndex({establishmentAuthorityId:1},{unique:true});
+ const atomicAccept=await createMovieMentorCreatorStateAtomicComposition({client,db}).atomicCreatorStateReadiness();
+ const nativeCreation=createMovieMentorNativeProjectCreationAuthority({verifyCredential:auth.verifyCredential,expectedIssuer:auth.expectedIssuer,expectedAudience:auth.expectedAudience,ownershipAuthority});
+ const registration=createNativeFilmRegistration({client,states:provenance.states,ledger:provenance.ledger,bindings,projects,ownershipAuthority,authenticateOwner,canonicalEnabled:()=>true,canonicalCreatorStates});
+ // Internal application service only; do not expose until strict execution transport is integrated.
+ async function establishAndRegister({token,projectId,identity}={}){
+  if(!(await vault.resolve({token})).ok)return {ok:false};
+  try{await nativeCreation.establishFromRequest({request:{headers:{authorization:'Bearer '+token}},projectId,identity});}
+  catch{return {ok:false}}
+  return registration.register({token,projectId});
+ }
  const vaultRouter=createStudioVaultExpressRouter({authority:vault,authenticateOwner});
- return Object.freeze({authenticateOwner,vault,selection,provenance,gate,registration,vaultRouter});
+ return Object.freeze({authenticateOwner,vault,selection,provenance,gate,registration,establishAndRegister,atomicAccept,vaultRouter});
 }

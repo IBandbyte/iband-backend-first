@@ -51,4 +51,33 @@ try{
  assert.equal((await b.vault.resolve({token:owner})).ok,false);
  assert.equal(await b.gate.readAdmission({token:owner,projectId,operationId:'admit',fence:admitted.fence}),null);
  console.log('GREEN APPLICATION_STUDIO_DURABLE_REVOCATION');
+ // Independent authenticated owner for the canonical film lifecycle.
+ const creator=token('film-owner'),other=token('other-owner');
+ const vault=await a.vault.create({token:creator});assert.equal(vault.ok,true);
+ const filmA='movie-project-11111111-1111-4111-8111-111111111111',filmB='movie-project-22222222-2222-4222-8222-222222222222';
+ const identity={domain:'iband.movie-mentor.project',schema:1,issuance:'secure-web-crypto',legacy:false};
+ const create=projectId=>a.establishAndRegister({token:creator,projectId,identity});
+ const first=await create(filmA);assert.equal(first.ok,true);assert.equal(first.replayed,false);
+ const repeat=await create(filmA);assert.equal(repeat.ok,true);assert.equal(repeat.replayed,true);
+ const second=await create(filmB);assert.equal(second.ok,true);
+ const db=mongoose.connection.db;
+ for(const id of [filmA,filmB]){
+  assert.equal(await db.collection('movie_mentor_project_ownership').countDocuments({projectId:id,ownerPrincipalId:'film-owner'}),1);
+  assert.equal(await db.collection('movie_mentor_creator_state').countDocuments({projectId:id,revision:0}),1);
+  assert.equal(await a.provenance.ledger.countDocuments({projectId:id,operationId:'native-genesis'}),1);
+  assert.equal((await a.provenance.states.findOne({projectId:id})).strictCanonicalConversation,true);
+  assert.deepEqual((await db.collection('projects').findOne({_id:id})).state.conversationMessages,[]);
+ }
+ console.log('GREEN APPLICATION_STUDIO_CANONICAL_TWO_FILM_GENESIS_AND_REPLAY');
+ assert.equal((await a.vault.create({token:other})).ok,true);
+ assert.equal((await a.establishAndRegister({token:other,projectId:filmA,identity})).ok,false);
+ assert.equal((await a.registration.register({token:other,projectId:filmB})).ok,false);
+ const selection=await a.selection.read({token:creator,projectId:vault.vaultId});
+ assert.equal((await a.selection.select({token:creator,projectId:vault.vaultId,operationId:'film-a',expectedRevision:selection.revision,nextActiveProjectId:filmA})).ok,true);
+ const next=await a.selection.read({token:creator,projectId:vault.vaultId});
+ assert.equal((await a.selection.select({token:creator,projectId:vault.vaultId,operationId:'film-b',expectedRevision:next.revision,nextActiveProjectId:filmB})).ok,true);
+ const fresh=await createMovieMentorStudioAuthority({env});
+ assert.equal((await fresh.selection.read({token:creator,projectId:vault.vaultId})).activeProjectId,filmB);
+ assert.equal((await fresh.selection.read({token:other,projectId:vault.vaultId})).ok,false);
+ console.log('GREEN APPLICATION_STUDIO_TWO_FILM_SERVER_SELECTION_AND_FRESH_AUTHORITY_READBACK');
 }finally{await mongoose.disconnect()}
