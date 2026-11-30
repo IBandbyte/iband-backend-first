@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {generateKeyPairSync,sign} from 'node:crypto';
-import {writeFile,unlink} from 'node:fs/promises';
+import {writeFile,unlink,mkdir,rmdir} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {spawn} from 'node:child_process';
 import express from 'express';
@@ -19,7 +19,7 @@ const env={MOVIE_MENTOR_CLERK_JWT_KEY:publicKey,MOVIE_MENTOR_CLERK_AUTHORIZED_PA
 const enc=x=>Buffer.from(JSON.stringify(x)).toString('base64url'),now=Math.floor(Date.now()/1000);
 const raw=enc({alg:'RS256',typ:'JWT',cat:'cl_B7d4PD111AAA'})+'.'+enc({sub:'browser-owner',iss:issuer,aud:audience,azp:party,sid:'browser-session',iat:now,nbf:now-1,exp:now+900});
 const token=raw+'.'+sign('RSA-SHA256',Buffer.from(raw),privateKey).toString('base64url');
-const root=resolve('frontend'),entry=resolve(root,'studio-browser-court.html'),jsx=resolve(root,'studio-browser-court.jsx');
+const root=resolve('frontend'),entry=resolve(root,'studio/index.html'),jsx=resolve(root,'studio-browser-court.jsx');
 let server,provider,browser,vite;
 await mongoose.connect(uri);
 try{
@@ -37,6 +37,7 @@ try{
  app.use(express.json());app.use('/studio',authority.canonicalExecution().router);
  server=app.listen(0,'127.0.0.1');await new Promise((r,j)=>{server.once('listening',r);server.once('error',j)});
  // Test-only auth driver calls the real application auth transport. No runtime globals or source rewrites.
+ await mkdir(resolve(root,'studio'),{recursive:true});
  await writeFile(entry,'<!doctype html><html><body><div id="root"></div><script type="module" src="/studio-browser-court.jsx"></script></body></html>');
  await writeFile(jsx,`import React from 'react';
 import {createRoot} from 'react-dom/client';
@@ -46,15 +47,14 @@ import {setMovieMentorCreatorAuthState,clearMovieMentorCreatorAuthState} from '.
 function Driver(){return <><button onClick={()=>setMovieMentorCreatorAuthState({isLoaded:true,isSignedIn:true,getToken:async()=>${JSON.stringify(token)}})}>Authenticate test session</button><button onClick={clearMovieMentorCreatorAuthState}>Sign out test session</button><App/></>}
 createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></BrowserRouter>);`);
  vite=spawn(process.execPath,[resolve(root,'node_modules/vite/bin/vite.js'),'--host','127.0.0.1','--port','4173','--strictPort'],{cwd:root,env:{...process.env,VITE_API_BASE_URL:'http://127.0.0.1:'+server.address().port},stdio:'inherit'});
- const url='http://127.0.0.1:4173/studio-browser-court.html';
+ const url='http://127.0.0.1:4173/studio/';
  let ready=false;for(let i=0;i<100;i++){try{if((await fetch(url)).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,100))}
  assert.equal(ready,true,'Vite did not start');
  browser=await chromium.launch({headless:true});
  const page=await browser.newPage();
  page.on('pageerror',e=>console.log('BROWSER ERROR',e.message));
- await page.goto(url);await page.evaluate(()=>history.replaceState(null,'','/studio'));
- // BrowserRouter must receive the actual route change.
- await page.evaluate(()=>dispatchEvent(new PopStateEvent('popstate')));
+ await page.goto(url);
+ assert.equal(new URL(page.url()).pathname,'/studio/');
  const locked=page.getByRole('status',{name:'Studio authority locked'});
  await locked.waitFor();assert.equal(await page.getByRole('region',{name:'Canonical Movie Mentor workspace'}).count(),0);
  await page.getByRole('button',{name:'Authenticate test session'}).click();
@@ -74,10 +74,10 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
  await conversation.getByText('Film A opening scene',{exact:false}).waitFor();
  assert.equal(await selected.textContent(),filmA);
  console.log('GREEN APPLICATION_STUDIO_BROWSER_AUTHENTICATED_TWO_FILM_CANONICAL_EXECUTION');
- // Vite serves the test entry for /studio reload through explicit middleware below via URL route.
- // Intercept only document delivery; the application path stays /studio and API traffic is real.
+ // Count actual navigation requests; do not intercept or substitute HTML.
  let documents=0;
- await page.route('http://127.0.0.1:4173/studio',async route=>{assert.equal(route.request().isNavigationRequest(),true);documents++;const response=await route.fetch({url});await route.fulfill({response})});
+ const navigation=request=>{if(request.isNavigationRequest()&&request.frame()===page.mainFrame()&&new URL(request.url()).pathname==='/studio/')documents++};
+ page.on('request',navigation);
  await page.reload();
  await locked.waitFor();assert.equal(documents,1);
  assert.equal(await page.evaluate(()=>performance.getEntriesByType('navigation')[0]?.type),'reload');
@@ -87,7 +87,9 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
  assert.equal(persistedSelection.activeProjectId,filmA);
  const persistedProject=await db.collection('projects').findOne({_id:filmA,ownerId:'browser-owner'});
  assert.equal(persistedProject.state.conversationMessages[0].text,'Film A opening scene');
- const reloadTrace=[];
+ const reloadTrace=[],failedRequests=[];
+ const failed=request=>{const u=new URL(request.url());if(u.port===String(server.address().port)&&u.pathname.startsWith('/studio/'))failedRequests.push({path:u.pathname,error:request.failure()?.errorText||'unknown'});};
+ page.on('requestfailed',failed);
  const observe=async response=>{
   const u=new URL(response.url());
   if(u.port!==String(server.address().port)||!u.pathname.startsWith('/studio/'))return;
@@ -98,9 +100,9 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
   await page.getByRole('button',{name:'Authenticate test session'}).click();
   await conversation.getByText('Film A opening scene',{exact:false}).waitFor();
  }catch(error){
-  console.log('PHYSICAL_RELOAD_RECOVERY_EVIDENCE '+JSON.stringify({url:page.url(),documents,trace:reloadTrace,visibleText:(await page.locator('body').innerText()).slice(0,2000),denial:await page.locator('[data-denial-reason]').count()?await page.locator('[data-denial-reason]').getAttribute('data-denial-reason'):null,persistedSelection:persistedSelection.activeProjectId,projectRevision:persistedProject.revision}));
+  console.log('PHYSICAL_RELOAD_RECOVERY_EVIDENCE '+JSON.stringify({url:page.url(),documents,trace:reloadTrace,failedRequests,visibleText:(await page.locator('body').innerText()).slice(0,2000),denial:await page.locator('[data-denial-reason]').count()?await page.locator('[data-denial-reason]').getAttribute('data-denial-reason'):null,persistedSelection:persistedSelection.activeProjectId,projectRevision:persistedProject.revision}));
   throw error;
- }finally{page.off('response',observe)}
+ }finally{page.off('response',observe);page.off('requestfailed',failed);page.off('request',navigation)}
  assert.equal(await selected.textContent(),filmA);
  assert.equal(provider.providerRequests.length,5);assert.equal((await entitlements.findOne({principalId:'browser-owner'})).consumedUnits,1);
  await send('Film A continuation');
@@ -114,5 +116,5 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
  if(vite){vite.kill('SIGTERM');await new Promise(r=>vite.once('exit',r))}
  if(server)await new Promise(r=>server.close(r));
  if(provider)await new Promise(r=>provider.providerServer.close(r));
- await mongoose.disconnect();await Promise.allSettled([unlink(entry),unlink(jsx)]);
+ await mongoose.disconnect();await Promise.allSettled([unlink(entry),unlink(jsx)]);await rmdir(resolve(root,'studio')).catch(()=>{});
 }
