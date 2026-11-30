@@ -38,7 +38,10 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
  }
  const provenance=createProvenanceAuthority({db,client,authenticateOwner});
  const gate=createWritableAdmissionGate({db,client,authenticateOwner});
- const selection=createServerProjectSelectionAuthority({gate,db,client});
+ const registrationIntents=db.collection('studio_registration_intents'),registrationCompletions=db.collection('studio_registration_completions');
+ await registrationIntents.createIndex({ownerId:1},{unique:true});
+ await registrationCompletions.createIndex({ownerId:1,projectId:1},{unique:true});
+ const selection=createServerProjectSelectionAuthority({gate,db,client,registrationIntents});
  const bindings=db.collection('studio_owner_vault_bindings'),projects=db.collection('projects');
  const vault=createStudioOwnerVaultAuthority({bindings,states:provenance.states,ledger:provenance.ledger,client,authenticateOwner,readSelection:selection.read});
  await vault.initialize();
@@ -90,6 +93,42 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
   router.post('/native-conversation-recover',async(req,res,next)=>{try{return res.json(await strict.recover({...req.body,token:req.get('authorization')?.replace(/^Bearer /,'')}))}catch(error){return next(error)}});
   router.use(createStudioVaultExpressRouter({authority:vault,authenticateOwner}));
   const post=(path,fn)=>router.post(path,async(req,res,next)=>{try{const token=req.get('authorization')?.replace(/^Bearer /,'');if(!await authenticateOwner(token))return res.status(401).json({ok:false});return res.json(await fn({...req.body,token}));}catch(error){return next(error)}});
+  post('/native-registration-intent',async({token,projectId})=>{
+   const ownerId=await authenticateOwner(token);
+   if(!(await vault.resolve({token})).ok)return {ok:false};
+   if(projectId!==undefined){
+    if(typeof projectId!=='string'||!/^movie-project-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(projectId))return {ok:false};
+    try{await registrationIntents.updateOne({ownerId},{$setOnInsert:{ownerId,projectId,createdAt:new Date()}},{upsert:true});}catch(e){if(e.code!==11000)throw e}
+   }
+   const intent=await registrationIntents.findOne({ownerId});
+   return {ok:true,enabled:true,...(intent?{projectId:intent.projectId}:{})};
+  });
+  post('/native-registration-complete',async({token,projectId})=>{
+   const ownerId=await authenticateOwner(token),binding=await bindings.findOne({ownerId,revoked:false});
+   if(!binding||typeof projectId!=='string')return {ok:false};
+   const selected=await selection.read({token,projectId:binding.vaultId});
+   const proof=await ownershipAuthority.authorizeProject({principal:{authenticated:true,principalId:ownerId},projectId});
+   if(!selected.ok||selected.activeProjectId!==projectId||proof?.authorized!==true||!await projects.findOne({_id:projectId,ownerId})||!await canonicalCreatorStates.findOne({projectId}))return {ok:false};
+   const session=client.startSession();
+   try{return await session.withTransaction(async()=>{
+    const pending=await registrationIntents.findOne({ownerId},{session});
+    if(pending&&pending.projectId!==projectId)return {ok:false};
+    const v=await gate.states.findOne({projectId:binding.vaultId,ownerId,revoked:false},{session});
+    if(v?.state?.content?.activeProjectId!==projectId)return {ok:false};
+    const fence=await gate.states.updateOne({_id:v._id,revision:v.revision,revoked:false},{$inc:{registrationCompletionFence:1}},{session});
+    if(fence.modifiedCount!==1)throw Error('registration-completion-fence-conflict');
+    if(!pending)return await registrationCompletions.findOne({ownerId,projectId},{session})?{ok:true,replayed:true}:{ok:false};
+    await registrationCompletions.insertOne({ownerId,projectId,completedAt:new Date()},{session});
+    const cleared=await registrationIntents.deleteOne({_id:pending._id},{session});
+    if(cleared.deletedCount!==1)throw Error('registration-completion-conflict');
+    return {ok:true,replayed:false};
+   },{readConcern:{level:'snapshot'},writeConcern:{w:'majority'}})}finally{await session.endSession()}
+  });
+  post('/native-project-establish',async({token,projectId,identity})=>{
+   const ownerId=await authenticateOwner(token);
+   if(!(await vault.resolve({token})).ok||!await registrationIntents.findOne({ownerId,projectId}))return {ok:false};
+   try{const result=await nativeCreation.establishFromRequest({request:{headers:{authorization:'Bearer '+token}},projectId,identity});return {success:true,...result}}catch{return {ok:false}}
+  });
   post('/selection-read',selection.read);
   post('/selection-change',selection.select);
   post('/native-film-register',registration.register);

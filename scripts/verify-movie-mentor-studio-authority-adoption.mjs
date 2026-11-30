@@ -117,6 +117,15 @@ try{
   const app=express();app.use(express.json());app.use('/studio',fresh.canonicalExecution().router);
   server=app.listen(0,'127.0.0.1');await new Promise((resolve,reject)=>{server.once('listening',resolve);server.once('error',reject)});
   const call=async(path,body,credential=creator)=>{const {token:ignored,...payload}=body;const response=await fetch('http://127.0.0.1:'+server.address().port+'/studio/'+path,{method:'POST',headers:{authorization:'Bearer '+credential,'content-type':'application/json'},body:JSON.stringify(payload)});return {status:response.status,body:await response.json()}};
+  const pendingId='movie-project-33333333-3333-4333-8333-333333333333';
+  const journal=await call('native-registration-intent',{projectId:pendingId});
+  assert.equal(journal.body.projectId,pendingId);
+  assert.equal((await call('native-registration-intent',{})).body.projectId,pendingId);
+  assert.equal((await call('native-project-establish',{projectId:pendingId,identity})).body.success,true);
+  assert.equal((await call('native-film-register',{projectId:pendingId})).body.ok,true);
+  assert.equal((await call('native-registration-complete',{projectId:pendingId})).body.ok,false);
+  assert.equal((await call('native-registration-intent',{},other)).body.projectId,undefined);
+  console.log('GREEN APPLICATION_STUDIO_DURABLE_REGISTRATION_INTENT_AND_PREMATURE_COMPLETION_DENIAL');
   const submit=async(body,credential=creator)=>(await call('strict-conversation-settle',body,credential)).body;
   assert.equal((await submit(forged)).ok,false);
   assert.equal((await call('native-execution-initiate',input,other)).status,403);
