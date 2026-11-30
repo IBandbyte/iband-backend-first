@@ -4,6 +4,7 @@ import {writeFile,unlink,readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {spawn} from 'node:child_process';
 import net from 'node:net';
+import {createServer} from 'node:http';
 import mongoose from 'mongoose';
 import {chromium} from 'playwright';
 import {createMovieMentorStudioAuthority} from '../ai/studio-authority/MovieMentorStudioAuthority.mjs';
@@ -23,12 +24,13 @@ const renewalRaw=enc({alg:'RS256',typ:'JWT',cat:'cl_B7d4PD111AAA'})+'.'+enc({sub
 const renewedToken=renewalRaw+'.'+sign('RSA-SHA256',Buffer.from(renewalRaw),privateKey).toString('base64url');
 assert.notEqual(renewedToken,token);
 const root=resolve('frontend'),entry=resolve(root,'studio-court-vite.config.mjs'),jsx=resolve(root,'studio-clerk-court.jsx');
-let server,provider,browser,vite,backendPort;
+let server,provider,browser,vite,backendPort,clerkFixture;
+let remoteMode='active',remoteReads=0;
 async function freePort(){const listener=net.createServer();await new Promise((r,j)=>{listener.once('error',j);listener.listen(0,'127.0.0.1',r)});const port=listener.address().port;await new Promise(r=>listener.close(r));return port;}
 async function stopChild(child){if(child&&child.exitCode===null&&child.signalCode===null){const exited=new Promise(r=>child.once('exit',r));child.kill('SIGTERM');await exited;}}
 async function launchServer(overrides={}){
  const port=await freePort();
- const child=spawn(process.execPath,['server.js'],{env:{PATH:process.env.PATH,HOME:process.env.HOME,NODE_ENV:'test',MONGO_URI:uri,...env,IBAND_AI_PROVIDER:'openai',IBAND_AI_MODEL:'gpt-isolated',IBAND_AI_API_KEY:'isolated-only',IBAND_AI_BASE_URL:process.env.IBAND_AI_BASE_URL,MOVIE_MENTOR_ALLOWED_BROWSER_ORIGINS:'http://127.0.0.1:4173',MOVIE_MENTOR_CANONICAL_STUDIO_ENABLED:'true',PORT:String(port),...overrides},stdio:['ignore','pipe','pipe']});
+ const child=spawn(process.execPath,['--import','./scripts/studio-clerk-http-fixture-preload.mjs','server.js'],{env:{PATH:process.env.PATH,HOME:process.env.HOME,NODE_ENV:'test',MONGO_URI:uri,...env,IBAND_AI_PROVIDER:'openai',IBAND_AI_MODEL:'gpt-isolated',IBAND_AI_API_KEY:'isolated-only',IBAND_AI_BASE_URL:process.env.IBAND_AI_BASE_URL,MOVIE_MENTOR_ALLOWED_BROWSER_ORIGINS:'http://127.0.0.1:4173',MOVIE_MENTOR_CANONICAL_STUDIO_ENABLED:'true',MOVIE_MENTOR_CLERK_SESSION_POLICY:'remote-required',MOVIE_MENTOR_CLERK_SECRET_KEY:'sk_test_isolated_session_court',STUDIO_COURT_CLERK_ENDPOINT:'http://127.0.0.1:'+clerkFixture.address().port,PORT:String(port),...overrides},stdio:['ignore','pipe','pipe']});
  let output='';for(const stream of [child.stdout,child.stderr])stream.on('data',x=>{output+=x.toString();process.stdout.write(x)});
  try{for(let i=0;i<200;i++){if(child.exitCode!==null||child.signalCode!==null)throw Error('server exited: '+output.slice(-1000));try{if((await fetch('http://127.0.0.1:'+port+'/health')).ok&&output.includes('iBand backend listening'))return {child,port,getOutput:()=>output};}catch{}await new Promise(r=>setTimeout(r,100));}throw Error('actual server startup unavailable: '+output.slice(-1000));}catch(e){await stopChild(child);throw e;}
 }
@@ -41,12 +43,27 @@ try{
  for(const key of [{resultReference:1},{candidateReference:1},{executionId:1},{principalId:1,projectId:1,creatorTurnId:1},{reservationId:1}])await db.collection('movie_mentor_canonical_result').createIndex(key,{unique:true});
  const entitlements=db.collection('movie_mentor_inference_entitlement');
  await entitlements.insertOne({domain:'iband.movie-mentor.inference-spend',schema:1,principalId:'browser-owner',status:'active',remainingUnits:3,reservedUnits:0,consumedUnits:0,entitlementRevision:1});
+ clerkFixture=createServer((req,res)=>{
+  remoteReads++;
+  const id=req.url.split('/').at(-1);
+  if(remoteMode==='timeout'){setTimeout(()=>{if(!res.destroyed){res.writeHead(503);res.end()}},4500).unref();return;}
+  if(remoteMode==='outage'){res.writeHead(503,{'content-type':'application/json'});res.end(JSON.stringify({errors:[{message:'controlled outage',code:'service_unavailable'}]}));return;}
+  const owner=id==='foreign-session'?'foreign-browser-owner':'browser-owner';
+  const stamp=Date.now();
+  res.writeHead(200,{'content-type':'application/json'});
+  res.end(JSON.stringify({object:'session',id,user_id:remoteMode==='foreign'?'wrong-owner':owner,status:remoteMode==='revoked'?'revoked':'active',expire_at:remoteMode==='expired'?stamp-1000:stamp+600000,abandon_at:stamp+600000,last_active_at:stamp,created_at:stamp-1000,updated_at:stamp,client_id:'client-fixture'}));
+ });
+ await new Promise(r=>clerkFixture.listen(0,'127.0.0.1',r));
  provider=await startIsolatedProvider();
  const authority=await createMovieMentorStudioAuthority({env});
  const closed=await launchServer({MOVIE_MENTOR_CANONICAL_STUDIO_ENABLED:'false'});
  try{assert.match(closed.getOutput(),/\[mount:closed\] \/studio/);const denied=await fetch('http://127.0.0.1:'+closed.port+'/studio/selection-vault-create',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:'{}'});assert.equal(denied.status,503);}finally{await stopChild(closed.child);}
  const unready=await launchServer({MOVIE_MENTOR_CLERK_JWT_KEY:''});
  try{assert.match(unready.getOutput(),/\[mount:closed\] \/studio/);const denied=await fetch('http://127.0.0.1:'+unready.port+'/studio/selection-vault-create',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:'{}'});assert.equal(denied.status,503);}finally{await stopChild(unready.child);}
+ for(const overrides of [{MOVIE_MENTOR_CLERK_SESSION_POLICY:''},{MOVIE_MENTOR_CLERK_SECRET_KEY:''}]){
+  const deniedServer=await launchServer(overrides);
+  try{assert.match(deniedServer.getOutput(),/\[mount:closed\] \/studio/);assert.equal((await fetch('http://127.0.0.1:'+deniedServer.port+'/studio/selection-vault-create',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:'{}'})).status,503);}finally{await stopChild(deniedServer.child);}
+ }
  const actual=await launchServer();server=actual.child;backendPort=actual.port;
  assert.match(actual.getOutput(),/\[mount:ok\] \/studio/);
  const base='http://127.0.0.1:'+backendPort;
@@ -268,10 +285,29 @@ export function ClerkProvider({children,publishableKey}){
  assert.equal(await readFile(resolve(root,'src/main.jsx'),'utf8'),mainBefore);
  assert.equal(await readFile(resolve(root,'index.html'),'utf8'),indexBefore);
  console.log('GREEN APPLICATION_STUDIO_ACTUAL_MAIN_STRICTMODE_CLERK_BRIDGE_CANONICAL_BROWSER');
+ const durableSnapshot=async()=>{
+  const collections=(await db.listCollections().toArray()).map(x=>x.name).filter(n=>!n.startsWith('system.')).sort();
+  return Promise.all(collections.map(async n=>[n,await db.collection(n).find({}).sort({_id:1}).toArray()]));
+ };
+ const beforeDenials=await durableSnapshot();
+ const readsBefore=remoteReads;
+ for(const mode of ['revoked','foreign','expired','timeout','outage']){
+  remoteMode=mode;
+  const denied=await request('/studio/native-execution-initiate',{origin,authorization:'Bearer '+renewedToken},{projectId:filmA,creatorMessage:{id:'denied-turn',role:'creator',text:'must not execute'}});
+  assert.equal(denied.status,401,mode);
+  assert.equal((await denied.json()).ok,false);
+  assert.deepEqual(await durableSnapshot(),beforeDenials);
+  assert.equal(provider.providerRequests.length,10);
+ }
+ remoteMode='active';
+ assert.equal((await (await request('/studio/read',{origin,authorization:'Bearer '+renewedToken},{projectId:filmA})).json()).ok,true);
+ assert.ok(remoteReads>=readsBefore+6);
+ console.log('GREEN APPLICATION_STUDIO_ACTUAL_SERVER_REMOTE_REQUIRED_REVOCATION_OUTAGE_NO_MUTATION');
 }finally{
  if(browser)await browser.close();
  if(vite){vite.kill('SIGTERM');await new Promise(r=>vite.once('exit',r))}
  if(server)await stopChild(server);
  if(provider)await new Promise(r=>provider.providerServer.close(r));
+ if(clerkFixture){clerkFixture.closeAllConnections();await new Promise(r=>clerkFixture.close(r));}
  await mongoose.disconnect();await Promise.allSettled([unlink(entry),unlink(jsx)]);
 }

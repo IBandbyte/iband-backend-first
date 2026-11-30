@@ -3,11 +3,11 @@ import {createClerkClient} from '@clerk/backend';
 export function createClerkSessionAuthority({readSession,timeoutMs=4000}={}){
  if(typeof readSession!=='function'||!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>10000)throw Error('clerk-session-authority-unconfigured');
  return Object.freeze({async assertActive(evidence){
-  if(evidence?.verified!==true||typeof evidence.subject!=='string'||!evidence.subject||typeof evidence.sessionReference!=='string'||!evidence.sessionReference||Date.parse(evidence.expiresAt)<=Date.now())throw Error('clerk-session-denied');
+  if(evidence?.verified!==true||typeof evidence.subject!=='string'||!evidence.subject||typeof evidence.sessionReference!=='string'||!evidence.sessionReference||(!Number.isFinite(Date.parse(evidence.expiresAt))||Date.parse(evidence.expiresAt)<=Date.now()))throw Error('clerk-session-denied');
   let timer,session;
   try{session=await Promise.race([Promise.resolve().then(()=>readSession(evidence.sessionReference)),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('clerk-session-unavailable')),timeoutMs)})]);}
   catch{throw Error('clerk-session-unavailable')}finally{clearTimeout(timer)}
-  if(!session||session.id!==evidence.sessionReference||session.userId!==evidence.subject||session.status!=='active'||!Number.isFinite(session.expireAt)||session.expireAt<=Date.now()||Date.parse(evidence.expiresAt)<=Date.now())throw Error('clerk-session-denied');
+  if(!session||session.id!==evidence.sessionReference||session.userId!==evidence.subject||session.status!=='active'||!Number.isFinite(session.expireAt)||session.expireAt<=Date.now()||(!Number.isFinite(Date.parse(evidence.expiresAt))||Date.parse(evidence.expiresAt)<=Date.now()))throw Error('clerk-session-denied');
   return evidence;
  }});
 }
