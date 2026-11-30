@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import {buildRequestDigest} from '../ai/MovieMentorTurnRuntime.js';
+import {createPhysicalProvenanceFencedSceneSettlement} from '../ai/studio-authority/isolated-physical-provenance-fenced-scene-settlement.mjs';
 import {generateKeyPairSync,sign} from 'node:crypto';
 import mongoose from 'mongoose';
 import {createMovieMentorStudioAuthority} from '../ai/studio-authority/MovieMentorStudioAuthority.mjs';
@@ -80,4 +82,23 @@ try{
  assert.equal((await fresh.selection.read({token:creator,projectId:vault.vaultId})).activeProjectId,filmB);
  assert.equal((await fresh.selection.read({token:other,projectId:vault.vaultId})).ok,false);
  console.log('GREEN APPLICATION_STUDIO_TWO_FILM_SERVER_SELECTION_AND_FRESH_AUTHORITY_READBACK');
+ const filmGrant=await fresh.provenance.issue({token:creator,projectId:filmB,revision:1});
+ const writer=await fresh.gate.admit({token:creator,projectId:filmB,grantId:filmGrant.grantId,operationId:'film-writer',revision:1});
+ assert.equal(writer.acquired,true);
+ const creatorMessage={id:'turn-1',role:'creator',text:'Opening scene'};
+ const input={token:creator,projectId:filmB,selectionVaultId:vault.vaultId,operationId:'film-writer:turn-1',creatorTurnId:'turn-1',expectedRevision:1,fence:writer.fence,creatorMessage,requestDigest:buildRequestDigest({creatorMessage:creatorMessage.text,projectId:filmB,options:{}})};
+ for(const changed of [{token:other},{requestDigest:'altered'},{fence:'stale'},{projectId:filmA},{mentorMessage:{text:'forged'}}])assert.equal((await fresh.bindCreatorTurn({...input,...changed})).ok,false);
+ assert.equal((await fresh.bindCreatorTurn(input)).ok,true);
+ assert.equal((await fresh.bindCreatorTurn(input)).replayed,true);
+ const bound=db.collection('native_execution_initiation_bindings');
+ assert.equal(await bound.countDocuments({projectId:filmB}),1);
+ assert.equal((await bound.findOne({projectId:filmB})).requestDigest,input.requestDigest);
+ assert.equal((await fresh.bindCreatorTurn({...input,creatorMessage:{...creatorMessage,text:'changed'}})).ok,false);
+ console.log('GREEN APPLICATION_STUDIO_AUTHENTICATED_CREATOR_TURN_BINDING_AND_DENIAL');
+ const legacy=createPhysicalProvenanceFencedSceneSettlement({client:mongoose.connection.getClient(),gate:fresh.gate,projects:db.collection('projects'),receipts:db.collection('studio_conversation_receipts')});
+ const forged={...input,mentorMessage:{id:'mentor-turn-1',role:'mentor',text:'forged',metadata:{backendMetadata:{creatorTurnId:'turn-1'}}}};
+ assert.equal((await legacy.settleConversation(forged)).ok,false);
+ assert.equal(await db.collection('studio_conversation_receipts').countDocuments({projectId:filmB}),0);
+ assert.deepEqual((await db.collection('projects').findOne({_id:filmB})).state.conversationMessages,[]);
+ console.log('GREEN APPLICATION_STUDIO_STRICT_LEGACY_SETTLEMENT_BYPASS_DENIED');
 }finally{await mongoose.disconnect()}

@@ -1,4 +1,7 @@
 import mongoose from 'mongoose';
+import {createStudioCanonicalPublication} from './MovieMentorStudioCanonicalPublication.mjs';
+import {createMovieMentorProductionInferenceExecutionComposition,isMovieMentorProductionInferenceExecutionOwnerProof} from '../MovieMentorProductionInferenceExecutionComposition.js';
+import {createMovieMentorProductionInferenceSettlementComposition,isMovieMentorProductionInferenceSettlementOwnerProof} from '../MovieMentorProductionInferenceSettlementComposition.js';
 import {createMovieMentorNativeProjectCreationAuthority} from '../MovieMentorNativeProjectCreationAuthority.js';
 import {createMovieMentorCreatorStateAtomicComposition} from '../MovieMentorCreatorStateAtomicComposition.js';
 import {CREATOR_STATE_COLLECTION,CREATOR_STATE_OPERATION_COLLECTION} from '../MovieMentorCreatorStateAtomicReadiness.js';
@@ -53,6 +56,12 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
   catch{return {ok:false}}
   return registration.register({token,projectId});
  }
+ const publication=await createStudioCanonicalPublication({client,db,gate,projects,ownershipAuthority});
+ function canonicalPublication(){
+  const execution=createMovieMentorProductionInferenceExecutionComposition(),accounting=createMovieMentorProductionInferenceSettlementComposition();
+  if(!execution.ready||!accounting.ready||!isMovieMentorProductionInferenceExecutionOwnerProof(execution,execution.getStatus())||execution.getStatus().fullExecutionAuthority!==true||!isMovieMentorProductionInferenceSettlementOwnerProof(accounting,accounting.getStatus()))throw Error('canonical-execution-unavailable');
+  return publication.strictAuthority({execution:execution.authority,accounting:accounting.authority});
+ }
  const vaultRouter=createStudioVaultExpressRouter({authority:vault,authenticateOwner});
- return Object.freeze({authenticateOwner,vault,selection,provenance,gate,registration,establishAndRegister,atomicAccept,vaultRouter});
+ return Object.freeze({authenticateOwner,vault,selection,provenance,gate,registration,establishAndRegister,atomicAccept,vaultRouter,bindCreatorTurn:publication.bind,canonicalPublication});
 }
