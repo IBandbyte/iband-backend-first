@@ -56,7 +56,37 @@ export async function createStudioCanonicalPublication({client,db,gate,projects,
    if(!row||row.creatorText!==input.creatorMessage?.text||row.requestDigest!==buildRequestDigest({creatorMessage:row.creatorText,projectId,options:{}}))return deny();
    return strict.settleConversation(input);
   }
-  return Object.freeze({settle,readReceipt:strict.readConversationReceipt,retire:strict.retireConversationWriter,recover:strict.recoverInterruptedConversation,cancel:strict.cancelUncommittedConversation});
+  async function recover({token,selectionVaultId,projectId}={}){
+   const input={token,selectionVaultId,projectId},prior=await strict.recoverInterruptedConversation(input);
+   if(prior.reason!=='unsettled-writer-held')return prior;
+   const ownerId=await gate.authenticateOwner(token),held={ok:false,reason:'unsettled-writer-held'};
+   if(!ownerId)return held;
+   const vault=await gate.states.findOne({projectId:selectionVaultId,ownerId,revoked:false,'state.content.activeProjectId':projectId});
+   const state=await gate.states.findOne({projectId,ownerId,revoked:false,strictCanonicalConversation:true});
+   if(!vault||!state)return held;
+   if(!state.activeWriterFence)return strict.recoverInterruptedConversation(input);
+   const binding=await bindings.findOne({ownerId,projectId,selectionVaultId,fence:state.activeWriterFence,expectedRevision:state.revision});
+   if(!binding||typeof binding.creatorText!=='string'||binding.requestDigest!==buildRequestDigest({creatorMessage:binding.creatorText,projectId,options:{}}))return strict.recoverInterruptedConversation(input);
+   const admission=await gate.admissions.findOne({ownerId,projectId,fence:binding.fence,revision:binding.expectedRevision,status:'admitted',grantId:state.activeAdoptionGrant,ownershipRevision:state.ownershipRevision});
+   if(!admission||state.nativeExecutionBoundWriterFence!==binding.fence||binding.operationId!==admission.operationId+':'+binding.creatorTurnId)return held;
+   const ownership=await ownershipAuthority.authorizeProject({principal:{authenticated:true,principalId:ownerId},projectId});
+   if(ownership?.authorized!==true||ownership.ownershipRevision!==state.ownershipRevision)return held;
+   const row=await db.collection('movie_mentor_inference_execution').findOne({principalId:ownerId,projectId,creatorTurnId:binding.creatorTurnId,requestDigest:binding.requestDigest,phase:'settled'});
+   // Never dispatch a new provider request from recovery. Only a settled canonical result qualifies.
+   if(!row?.executionId)return held;
+   const result=await execution.readCanonicalResult({executionId:row.executionId});
+   if(result?.authorized!==true||typeof result.resultPayload?.text!=='string')return held;
+   const creatorMessage={id:binding.creatorTurnId,role:'creator',text:binding.creatorText};
+   const mentorMessage={id:'mentor-'+binding.creatorTurnId,role:'mentor',text:result.resultPayload.text,metadata:{backendMetadata:{creatorTurnId:binding.creatorTurnId}}};
+   const committed=await settle({...input,operationId:binding.operationId,creatorTurnId:binding.creatorTurnId,expectedRevision:binding.expectedRevision,fence:binding.fence,creatorMessage,mentorMessage});
+   const receipt=await strict.readConversationReceipt({token,projectId,operationId:binding.operationId});
+   if(!receipt.ok||receipt.creatorTurnId!==binding.creatorTurnId||receipt.committedRevision!==binding.expectedRevision+1||!receipt.serverCommitId)return strict.recoverInterruptedConversation(input);
+   if(committed.ok&&committed.serverCommitId!==receipt.serverCommitId)return held;
+   const retired=await strict.retireConversationWriter({...input,operationId:binding.operationId,fence:binding.fence,serverCommitId:receipt.serverCommitId});
+   if(!retired.ok)return held;
+   return {ok:true,projectId,recovered:true,receipt};
+  }
+  return Object.freeze({settle,readReceipt:strict.readConversationReceipt,retire:strict.retireConversationWriter,recover,cancel:strict.cancelUncommittedConversation});
  }
  return Object.freeze({bind,strictAuthority});
 }

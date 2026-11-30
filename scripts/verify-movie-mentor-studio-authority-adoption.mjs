@@ -160,5 +160,28 @@ try{
   assert.equal((await entitlements.findOne({principalId:'film-owner'})).consumedUnits,1);
   assert.equal(await db.collection('studio_conversation_receipts').countDocuments({projectId:filmB}),1);
   console.log('GREEN APPLICATION_STUDIO_CANONICAL_RECEIPT_RECOVERY_NO_DUPLICATE_EFFECTS_OR_ACCOUNTING');
+  await entitlements.updateOne({principalId:'film-owner'},{$inc:{remainingUnits:1,entitlementRevision:1}});
+  const nextGrant=await fresh.provenance.issue({token:creator,projectId:filmB,revision:2});
+  const nextWriter=await fresh.gate.admit({token:creator,projectId:filmB,grantId:nextGrant.grantId,operationId:'unpublished-writer',revision:2});
+  assert.equal(nextWriter.acquired,true);
+  const msg={id:'turn-unpublished',role:'creator',text:'Continue the opening scene'};
+  const pending={token:creator,projectId:filmB,selectionVaultId:vault.vaultId,operationId:'unpublished-writer:'+msg.id,creatorTurnId:msg.id,expectedRevision:2,fence:nextWriter.fence,creatorMessage:msg,requestDigest:buildRequestDigest({creatorMessage:msg.text,projectId:filmB,options:{}})};
+  const paid=await call('native-execution-initiate',pending);
+  assert.equal(paid.status,200,JSON.stringify(paid.body));assert.equal(paid.body.ok,true);
+  assert.equal(providerRequests.length,10);
+  assert.equal((await entitlements.findOne({principalId:'film-owner'})).consumedUnits,2);
+  assert.equal(await db.collection('studio_conversation_receipts').countDocuments({projectId:filmB}),1);
+  assert.equal((await db.collection('projects').findOne({_id:filmB})).state.conversationMessages.length,2);
+  assert.equal((await call('native-conversation-recover',{projectId:filmB,selectionVaultId:vault.vaultId},other)).body.ok,false);
+  const freshRecovery=await createMovieMentorStudioAuthority({env});
+  const recoveredPaid=await freshRecovery.canonicalPublication().recover({token:creator,projectId:filmB,selectionVaultId:vault.vaultId});
+  assert.equal(recoveredPaid.ok,true,JSON.stringify(recoveredPaid));assert.equal(recoveredPaid.receipt.creatorTurnId,msg.id);
+  assert.deepEqual((await db.collection('projects').findOne({_id:filmB})).state.conversationMessages.slice(-2),[msg,paid.body.mentorMessage]);
+  assert.equal(await db.collection('studio_conversation_receipts').countDocuments({projectId:filmB}),2);
+  assert.equal((await freshRecovery.canonicalPublication().recover({token:creator,projectId:filmB,selectionVaultId:vault.vaultId})).ok,true);
+  assert.equal(providerRequests.length,10);assert.equal((await entitlements.findOne({principalId:'film-owner'})).consumedUnits,2);
+  assert.equal(await db.collection('studio_conversation_receipts').countDocuments({projectId:filmB}),2);
+  assert.equal((await fresh.gate.states.findOne({projectId:filmB})).activeWriterFence,undefined);
+  console.log('GREEN APPLICATION_STUDIO_UNPUBLISHED_SETTLED_EXECUTION_RECOVERY_EXACTLY_ONCE');
  }finally{if(server)await new Promise(resolve=>server.close(resolve));await new Promise(resolve=>providerServer.close(resolve))}
 }finally{await mongoose.disconnect()}
