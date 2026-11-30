@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {generateKeyPairSync,sign} from 'node:crypto';
-import {writeFile,unlink,mkdir,rmdir} from 'node:fs/promises';
+import {writeFile,unlink,readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {spawn} from 'node:child_process';
 import net from 'node:net';
@@ -19,7 +19,7 @@ const env={MOVIE_MENTOR_CLERK_JWT_KEY:publicKey,MOVIE_MENTOR_CLERK_AUTHORIZED_PA
 const enc=x=>Buffer.from(JSON.stringify(x)).toString('base64url'),now=Math.floor(Date.now()/1000);
 const raw=enc({alg:'RS256',typ:'JWT',cat:'cl_B7d4PD111AAA'})+'.'+enc({sub:'browser-owner',iss:issuer,aud:audience,azp:party,sid:'browser-session',iat:now,nbf:now-1,exp:now+900});
 const token=raw+'.'+sign('RSA-SHA256',Buffer.from(raw),privateKey).toString('base64url');
-const root=resolve('frontend'),entry=resolve(root,'studio/index.html'),jsx=resolve(root,'studio-browser-court.jsx');
+const root=resolve('frontend'),entry=resolve(root,'studio-court-vite.config.mjs'),jsx=resolve(root,'studio-clerk-court.jsx');
 let server,provider,browser,vite,backendPort;
 async function freePort(){const listener=net.createServer();await new Promise((r,j)=>{listener.once('error',j);listener.listen(0,'127.0.0.1',r)});const port=listener.address().port;await new Promise(r=>listener.close(r));return port;}
 async function stopChild(child){if(child&&child.exitCode===null&&child.signalCode===null){const exited=new Promise(r=>child.once('exit',r));child.kill('SIGTERM');await exited;}}
@@ -55,17 +55,32 @@ try{
  assert.equal((await request('/studio/selection-vault-create',{origin})).status,401);
  assert.equal((await request('/studio/selection-vault-create',{origin,authorization:'Bearer invalid'})).status,401);
  assert.equal(provider.providerRequests.length,0);
- // Test-only auth driver calls the real application auth transport. No runtime globals or source rewrites.
- await mkdir(resolve(root,'studio'),{recursive:true});
- await writeFile(entry,'<!doctype html><html><body><div id="root"></div><script type="module" src="/studio-browser-court.jsx"></script></body></html>');
- await writeFile(jsx,`import React from 'react';
-import {createRoot} from 'react-dom/client';
-import {BrowserRouter} from 'react-router-dom';
-import App from './src/App.jsx';
-import {setMovieMentorCreatorAuthState,clearMovieMentorCreatorAuthState} from './src/components/studio/mentor/MovieMentorCreatorAuthenticationTransport.js';
-function Driver(){return <><button onClick={()=>setMovieMentorCreatorAuthState({isLoaded:true,isSignedIn:true,getToken:async()=>${JSON.stringify(token)}})}>Authenticate test session</button><button onClick={clearMovieMentorCreatorAuthState}>Sign out test session</button><App/></>}
-createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></BrowserRouter>);`);
- vite=spawn(process.execPath,[resolve(root,'node_modules/vite/bin/vite.js'),'--host','127.0.0.1','--port','4173','--strictPort'],{cwd:root,env:{...process.env,VITE_API_BASE_URL:'http://127.0.0.1:'+backendPort},stdio:'inherit'});
+ // Use the untouched application index.html and main.jsx. Only the external
+ // Clerk SDK boundary is substituted by a disposable Vite configuration.
+ const mainBefore=await readFile(resolve(root,'src/main.jsx'),'utf8');
+ const indexBefore=await readFile(resolve(root,'index.html'),'utf8');
+ assert.match(indexBefore,/src="\/src\/main.jsx"/);
+ assert.match(mainBefore,/React.StrictMode/);
+ assert.match(mainBefore,/MovieMentorCreatorAuthenticationBridge/);
+ await writeFile(entry,`import {defineConfig} from 'vite';
+import react from '@vitejs/plugin-react-swc';
+import {fileURLToPath} from 'node:url';
+export default defineConfig({plugins:[react()],resolve:{alias:[{find:/^@clerk\\/react$/,replacement:fileURLToPath(new URL('./studio-clerk-court.jsx',import.meta.url))}]}});`);
+ await writeFile(jsx,`import React,{createContext,useContext,useState,useMemo,useEffect,useRef} from 'react';
+const Context=createContext(null);
+export function useAuth(){return useContext(Context);}
+export function ClerkProvider({children,publishableKey}){
+ if(publishableKey!=='pk_test_isolated_entrypoint')throw Error('fixture key required');
+ const [signed,setSigned]=useState(false),[generation,setGeneration]=useState(0);
+ const pending=useRef([]),released=useRef(false);
+ const getToken=useMemo(()=>()=>released.current?Promise.resolve(${JSON.stringify(token)}):new Promise(resolve=>pending.current.push(resolve)),[generation]);
+ const value=useMemo(()=>({isLoaded:true,isSignedIn:signed,getToken}),[signed,getToken]);
+ const [effects,setEffects]=useState(0);
+ useEffect(()=>{setEffects(n=>n+1);return ()=>{}},[]);
+ return <Context.Provider value={value}><div aria-label="Controlled Clerk fixture"><output aria-label="StrictMode effect count">{effects}</output><button onClick={()=>{released.current=false;setGeneration(n=>n+1);setSigned(true)}}>Authenticate test session</button><button onClick={()=>setSigned(false)}>Sign out test session</button><button onClick={()=>{released.current=true;const batch=pending.current.splice(0);for(const release of batch)release(${JSON.stringify(token)});}}>Release test credential</button><button onClick={()=>setGeneration(n=>n+1)}>Rotate test session</button><output aria-label="Pending test token count">{/* count polled by test through a DOM event below */}</output></div>{children}</Context.Provider>;
+}
+`);
+ vite=spawn(process.execPath,[resolve(root,'node_modules/vite/bin/vite.js'),'--config',entry,'--host','127.0.0.1','--port','4173','--strictPort'],{cwd:root,env:{PATH:process.env.PATH,HOME:process.env.HOME,VITE_CLERK_PUBLISHABLE_KEY:'pk_test_isolated_entrypoint',VITE_API_BASE_URL:'http://127.0.0.1:'+backendPort},stdio:'inherit'});
  const url='http://127.0.0.1:4173/studio/';
  let ready=false;for(let i=0;i<100;i++){try{if((await fetch(url)).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,100))}
  assert.equal(ready,true,'Vite did not start');
@@ -76,7 +91,16 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
  assert.equal(new URL(page.url()).pathname,'/studio/');
  const locked=page.getByRole('status',{name:'Studio authority locked'});
  await locked.waitFor();assert.equal(await page.getByRole('region',{name:'Canonical Movie Mentor workspace'}).count(),0);
+ await page.waitForFunction(()=>Number(document.querySelector('[aria-label="StrictMode effect count"]')?.textContent)>=2);
  await page.getByRole('button',{name:'Authenticate test session'}).click();
+ await locked.waitFor();
+ assert.equal(await page.getByRole('region',{name:'Canonical Movie Mentor workspace'}).count(),0);
+ await page.getByRole('button',{name:'Sign out test session'}).click();
+ await page.getByRole('button',{name:'Release test credential'}).click();
+ await locked.waitFor();
+ assert.equal(await page.getByRole('region',{name:'Canonical Movie Mentor workspace'}).count(),0);
+ await page.getByRole('button',{name:'Authenticate test session'}).click();
+ await page.getByRole('button',{name:'Release test credential'}).click();
  const workspace=page.getByRole('region',{name:'Canonical Movie Mentor workspace'});
  await workspace.waitFor();
  const selected=page.getByLabel('Selected film identity');
@@ -157,6 +181,7 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
  page.on('response',observe);
  try{
   await page.getByRole('button',{name:'Authenticate test session'}).click();
+  await page.getByRole('button',{name:'Release test credential'}).click();
   await conversation.getByText('Film A opening scene',{exact:false}).waitFor();
  }catch(error){
   console.log('PHYSICAL_RELOAD_RECOVERY_EVIDENCE '+JSON.stringify({url:page.url(),documents,trace:reloadTrace,failedRequests,visibleText:(await page.locator('body').innerText()).slice(0,2000),denial:await page.locator('[data-denial-reason]').count()?await page.locator('[data-denial-reason]').getAttribute('data-denial-reason'):null,persistedSelection:persistedSelection.activeProjectId,projectRevision:persistedProject.revision}));
@@ -225,10 +250,13 @@ createRoot(document.getElementById('root')).render(<BrowserRouter><Driver/></Bro
  assert.equal((await request('/studio/native-conversation-settle',{origin,authorization:'Bearer '+token},{projectId:filmA})).status,404);
  assert.equal(provider.providerRequests.length,10);
  console.log('GREEN APPLICATION_STUDIO_ACTUAL_SERVER_ENTRYPOINT_ORIGIN_AUTH_AND_CANONICAL_BROWSER');
+ assert.equal(await readFile(resolve(root,'src/main.jsx'),'utf8'),mainBefore);
+ assert.equal(await readFile(resolve(root,'index.html'),'utf8'),indexBefore);
+ console.log('GREEN APPLICATION_STUDIO_ACTUAL_MAIN_STRICTMODE_CLERK_BRIDGE_CANONICAL_BROWSER');
 }finally{
  if(browser)await browser.close();
  if(vite){vite.kill('SIGTERM');await new Promise(r=>vite.once('exit',r))}
  if(server)await stopChild(server);
  if(provider)await new Promise(r=>provider.providerServer.close(r));
- await mongoose.disconnect();await Promise.allSettled([unlink(entry),unlink(jsx)]);await rmdir(resolve(root,'studio')).catch(()=>{});
+ await mongoose.disconnect();await Promise.allSettled([unlink(entry),unlink(jsx)]);
 }
