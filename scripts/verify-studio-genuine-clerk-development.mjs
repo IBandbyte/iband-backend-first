@@ -72,7 +72,22 @@ async function verify(){
   const claims=JSON.parse(Buffer.from(first.split('.')[1],'base64url').toString('utf8'));
   stage='signed-session-origin-claim';
   assert.ok(composition.authorizedParties.includes(claims.azp));
-  stage='pinned-and-remote-verification';
+  // Report only fixed labels and booleans. Never print tokens or arbitrary SDK errors.
+  console.log('EVIDENCE browser claim shape '+JSON.stringify({
+   issuerExact:claims.iss===composition.expectedIssuer,
+   issuerOrigin:claims.iss===issuer.origin,
+   configuredIssuerTrailingSlash:composition.expectedIssuer===issuer.origin+'/',
+   audienceMatches:Array.isArray(claims.aud)?claims.aud.includes(composition.expectedAudience):claims.aud===composition.expectedAudience,
+   sessionMatches:claims.sid===session.id,
+   subjectMatches:claims.sub===user.id
+  }));
+  stage='pinned-cryptographic-verification';
+  const pinned=await composition.verifyCredential(input(first));
+  assert.equal(pinned.verified,true);
+  assert.equal(pinned.subject,user.id);
+  assert.equal(pinned.sessionReference,session.id);
+  console.log('EVIDENCE genuine pinned credential verified');
+  stage='remote-session-verification';
   const accepted=await verifyCredential(input(first));
   assert.equal(accepted.subject,env.STUDIO_CLERK_TEST_USER_ID);
   assert.equal(accepted.sessionReference,session.id);
@@ -110,4 +125,19 @@ async function verify(){
  console.log('GREEN GENUINE_CLERK_BROWSER_ISSUANCE_RENEWAL_AND_REMOTE_REVOCATION');
 }
 // Do not print SDK error bodies, user identifiers, JWTs, or secret material.
-try{await verify()}catch{console.error('HELD genuine Clerk development verification at stage: '+stage);process.exitCode=1}
+try{await verify()}catch(error){
+ const allowedCodes=new Set([
+  'MOVIE_MENTOR_RECOVERY_CLERK_JWT_MALFORMED','MOVIE_MENTOR_RECOVERY_CLERK_JWT_HEADER_INVALID',
+  'MOVIE_MENTOR_RECOVERY_CLERK_JWT_ALGORITHM_FORBIDDEN','MOVIE_MENTOR_RECOVERY_CLERK_JWT_TYPE_FORBIDDEN',
+  'MOVIE_MENTOR_RECOVERY_CLERK_TOKEN_VERIFICATION_FAILED','MOVIE_MENTOR_RECOVERY_CLERK_VERIFIED_CLAIMS_INVALID',
+  'MOVIE_MENTOR_RECOVERY_CLERK_SUBJECT_REQUIRED','MOVIE_MENTOR_RECOVERY_CLERK_ISSUER_MISMATCH',
+  'MOVIE_MENTOR_RECOVERY_CLERK_AUDIENCE_MISMATCH','MOVIE_MENTOR_RECOVERY_CLERK_SESSION_REFERENCE_REQUIRED',
+  'MOVIE_MENTOR_RECOVERY_CLERK_ISSUED_AT_REQUIRED','MOVIE_MENTOR_RECOVERY_CLERK_EXPIRY_REQUIRED','ERR_ASSERTION'
+ ]);
+ const allowedReasons=new Set(['token-expired','token-not-active-yet','token-issued-in-the-future','token-invalid-signature','token-invalid-audience','token-invalid-authorized-parties','token-invalid-issuer','token-invalid','token-invalid-header','token-verification-failed']);
+ const code=allowedCodes.has(error?.code)?error.code:'unclassified';
+ const reason=allowedReasons.has(error?.cause?.reason)?error.cause.reason:'unclassified';
+ const remote=['clerk-session-denied','clerk-session-unavailable'].includes(error?.message)?error.message:'none';
+ console.error('HELD genuine Clerk development verification at stage: '+stage+' code='+code+' reason='+reason+' remote='+remote);
+ process.exitCode=1;
+}
