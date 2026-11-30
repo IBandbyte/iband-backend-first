@@ -29,7 +29,7 @@ async function verify(){
  let session,browser,server,ticket;
  const origin='http://127.0.0.1:4173';
  assert.ok(composition.authorizedParties.includes(origin));
- const publishableKey='pk_test_'+Buffer.from(issuer.hostname+'
+ const publishableKey='pk_test_'+Buffer.from(issuer.hostname+String.fromCharCode(36)).toString('base64');
  try{
   stage='browser-startup';
   server=createServer((req,res)=>{res.setHeader('Content-Type','text/html; charset=utf-8');res.end('<!doctype html><html><head><meta charset="utf-8"></head><body><script async crossorigin="anonymous" data-clerk-publishable-key="'+publishableKey+'" src="'+issuer.origin+'/npm/@clerk/clerk-js@5/dist/clerk.browser.js"></script></body></html>');});
@@ -52,8 +52,9 @@ async function verify(){
    if(result.status!=='complete'||!result.createdSessionId)throw Error('browser-sign-in-incomplete');
    return result.createdSessionId;
   },ticket.token);
-  session=await sdk.sessions.getSession(sessionId);
-  assert.equal(session.userId,user.id);
+  session={id:sessionId};
+  const fetchedSession=await sdk.sessions.getSession(sessionId);
+  assert.equal(fetchedSession.userId,user.id);
   stage='browser-session-activation';
   await page.evaluate(async id=>{await window.Clerk.setActive({session:id})},sessionId);
   const issue=async()=>{
@@ -103,56 +104,6 @@ async function verify(){
   }
  }
  console.log('GREEN GENUINE_CLERK_BROWSER_ISSUANCE_RENEWAL_AND_REMOTE_REVOCATION');
-}
-// Do not print SDK error bodies, user identifiers, JWTs, or secret material.
-try{await verify()}catch{console.error('HELD genuine Clerk development verification at stage: '+stage);process.exitCode=1}
-).toString('base64');
- try{
-  stage='session-creation';
-  session=await sdk.sessions.createSession({userId:env.STUDIO_CLERK_TEST_USER_ID});
-  assert.equal(session.userId,env.STUDIO_CLERK_TEST_USER_ID);
-  const issue=async()=>{
-   const result=await sdk.sessions.getToken(session.id);
-   if(typeof result.jwt!=='string'||!result.jwt)throw Error('genuine-token-unavailable');
-   return result.jwt;
-  };
-  const input=credential=>({credential,expectedIssuer:composition.expectedIssuer,expectedAudience:composition.expectedAudience});
-  stage='genuine-session-token-issuance';
-  const first=await issue();
-  const claims=JSON.parse(Buffer.from(first.split('.')[1],'base64url').toString('utf8'));
-  stage='signed-session-origin-claim';
-  assert.ok(composition.authorizedParties.includes(claims.azp));
-  stage='pinned-and-remote-verification';
-  const accepted=await verifyCredential(input(first));
-  assert.equal(accepted.subject,env.STUDIO_CLERK_TEST_USER_ID);
-  assert.equal(accepted.sessionReference,session.id);
-  // Wait across the issuance second, not for any user action.
-  await new Promise(r=>setTimeout(r,1200));
-  stage='genuine-renewal';
-  const renewed=await issue();
-  assert.ok(composition.authorizedParties.includes(JSON.parse(Buffer.from(renewed.split('.')[1],'base64url').toString('utf8')).azp));
-  assert.notEqual(renewed,first);
-  const second=await verifyCredential(input(renewed));
-  assert.equal(second.subject,accepted.subject);
-  assert.equal(second.sessionReference,session.id);
-  stage='remote-revocation';
-  await sdk.sessions.revokeSession(session.id);
-  const remote=await sdk.sessions.getSession(session.id);
-  assert.equal(remote.status,'revoked');
-  // Prove the same still-unexpired JWT passes offline verification but is denied remotely.
-  stage='still-valid-revoked-token-denial';
-  const offline=await composition.verifyCredential(input(renewed));
-  assert.equal(offline.verified,true);
-  await assert.rejects(()=>verifyCredential(input(renewed)),/clerk-session-denied/);
-
- }finally{
-  if(session?.id){
-   const current=await sdk.sessions.getSession(session.id);
-   if(current.status==='active')await sdk.sessions.revokeSession(session.id);
-   assert.notEqual((await sdk.sessions.getSession(session.id)).status,'active');
-  }
- }
- console.log('GREEN GENUINE_CLERK_DEVELOPMENT_ISSUANCE_RENEWAL_AND_REMOTE_REVOCATION');
 }
 // Do not print SDK error bodies, user identifiers, JWTs, or secret material.
 try{await verify()}catch{console.error('HELD genuine Clerk development verification at stage: '+stage);process.exitCode=1}

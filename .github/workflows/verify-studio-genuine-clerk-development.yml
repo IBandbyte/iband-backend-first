@@ -17,6 +17,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Parse verifier before dependency installation
+        run: node --check scripts/verify-studio-genuine-clerk-development.mjs
       - run: npm install --no-package-lock --ignore-scripts --no-audit --no-fund
       - run: npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright @clerk/testing
       - run: npx playwright install --with-deps chromium
