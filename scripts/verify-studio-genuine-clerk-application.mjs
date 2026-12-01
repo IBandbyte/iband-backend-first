@@ -175,7 +175,7 @@ async function verify(){
    stage='durable-conversation-publication';
    await conversation.getByText(message,{exact:false}).waitFor({timeout:60000});
    await page.getByRole('button',{name:'Request editing'}).waitFor();
-   await page.waitForFunction(()=>!document.querySelector('textarea')||document.querySelector('textarea').disabled);
+   await page.getByRole('textbox',{name:'Creator message',exact:true}).locator('xpath=self::textarea[@disabled]').waitFor({state:'visible'});
   };
   await send('Genuine application opening scene');
   stage='durable-conversation-mongo-readback';

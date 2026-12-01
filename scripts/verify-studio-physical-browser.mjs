@@ -132,7 +132,7 @@ export function ClerkProvider({children,publishableKey}){
  const selected=page.getByLabel('Selected film identity');
  const conversation=page.getByLabel('Canonical conversation');
  const create=async()=>{await page.getByRole('button',{name:'Create film',exact:true}).click();await selected.waitFor();return selected.textContent()};
- const send=async text=>{await page.getByRole('button',{name:'Request editing'}).click();await page.getByRole('textbox',{name:'Creator message',exact:true}).fill(text);await page.getByRole('button',{name:'Send to Movie Mentor'}).click();await conversation.getByText(text,{exact:false}).waitFor();await page.getByRole('button',{name:'Request editing'}).waitFor();await page.waitForFunction(()=>!document.querySelector('textarea')||document.querySelector('textarea').disabled)};
+ const send=async text=>{await page.getByRole('button',{name:'Request editing'}).click();await page.getByRole('textbox',{name:'Creator message',exact:true}).fill(text);await page.getByRole('button',{name:'Send to Movie Mentor'}).click();await conversation.getByText(text,{exact:false}).waitFor();await page.getByRole('button',{name:'Request editing'}).waitFor();await page.getByRole('textbox',{name:'Creator message',exact:true}).locator('xpath=self::textarea[@disabled]').waitFor({state:'visible'})};
  const sessionIdentity=page.getByLabel('Creator browser session identity',{exact:true});
  const firstSession=await sessionIdentity.textContent();
  assert.match(firstSession,/^[0-9a-f-]{36}$/i);
@@ -163,7 +163,7 @@ export function ClerkProvider({children,publishableKey}){
  await page.getByRole('button',{name:'Send to Movie Mentor'}).click();
  await conversation.getByText('Film A opening scene',{exact:false}).waitFor();
  await page.getByRole('button',{name:'Request editing'}).waitFor();
- await page.waitForFunction(()=>!document.querySelector('textarea')||document.querySelector('textarea').disabled||!document.querySelector('textarea').closest('details')?.open);
+ await page.getByRole('textbox',{name:'Creator message',exact:true}).locator('xpath=self::textarea[@disabled]').waitFor({state:'visible'});
 
 
  assert.equal(provider.providerRequests.length,5);assert.equal((await entitlements.findOne({principalId:'browser-owner'})).consumedUnits,1);
