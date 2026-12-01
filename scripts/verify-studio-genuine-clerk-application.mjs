@@ -123,7 +123,11 @@ async function verify(){
   const claims=JSON.parse(Buffer.from(first.split('.')[1],'base64url').toString('utf8'));
   assert.equal(claims.azp,origin);
   console.log('EVIDENCE genuine application workspace admitted');
-  const trace=[],observations=[];
+  const trace=[],observations=[],dispatches=[],failures=[];
+   page.on('request',req=>{const u=new URL(req.url());if(u.origin===base&&/^\/studio\/[a-z-]+$/.test(u.pathname))dispatches.push({path:u.pathname,method:req.method()});});
+   page.on('requestfailed',req=>{const u=new URL(req.url());if(u.origin===base&&/^\/studio\/[a-z-]+$/.test(u.pathname))failures.push({path:u.pathname,aborted:req.failure()?.errorText==='net::ERR_ABORTED'});});
+   let createWitness=null,firstLocal=null;
+   await page.evaluate(()=>{document.addEventListener('click',e=>{const button=e.target.closest?.('button');if(button?.textContent?.trim()==='Create film')document.documentElement.dataset.studioCreateClicks=String(Number(document.documentElement.dataset.studioCreateClicks||0)+1);},true);});
   let observedFilm=null,previousCredential=null,previousClaims=null,lastDeniedCredential=null;
   page.on('response',res=>{
    const u=new URL(res.url());
@@ -152,9 +156,15 @@ async function verify(){
   const selected=page.getByLabel('Selected film identity'),conversation=page.getByLabel('Canonical conversation');
   const picker=page.getByRole('combobox',{name:'Your saved movie projects',exact:true});
   const localSession=page.getByLabel('Creator browser session identity',{exact:true});
-  const firstLocal=await localSession.textContent();
+  firstLocal=await localSession.textContent();
   stage='durable-conversation-create-film';
-  await page.getByRole('button',{name:'Create film',exact:true}).click();await selected.waitFor();
+  const createButton=page.getByRole('button',{name:'Create film',exact:true});
+   await createButton.locator('xpath=self::button[not(@disabled)]').waitFor({state:'visible'});
+   const beforeCreate=await localSession.textContent();
+   createWitness={workspaceChanged:beforeCreate!==firstLocal,clickReturned:false};
+   await createButton.click();
+   createWitness.clickReturned=true;
+   await selected.waitFor();
   const film=await selected.textContent();assert.match(film,/^movie-project-/);observedFilm=film;
   console.log('EVIDENCE genuine film created');
   stage='genuine-film-brief';
@@ -263,6 +273,16 @@ async function verify(){
     console.log('EVIDENCE genuine denied credential probe '+JSON.stringify(probe));
    }
    const safeTrace=trace.slice(-80);
+    const journal=await db.collection('studio_registration_intents').findOne({ownerId:user.id});
+    const browserState=await page.evaluate(()=>({
+     clicks:Number(document.documentElement.dataset.studioCreateClicks||0),
+     signedIn:!!window.Clerk?.session,
+     createDisabled:[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Create film')?.disabled??null,
+     status:[...document.querySelectorAll('[role="status"]')].map(x=>x.textContent).filter(t=>['Recovering server authority','Create a film to begin.','Server authority verified','Recovery unavailable. No local editing authority granted.','Server outcome unverified. Recover the film before editing again.'].includes(t)),
+     sessionIdentity:document.querySelector('[aria-label="Creator browser session identity"]')?.textContent||null
+    }));
+    const currentCredential=await page.evaluate(async()=>{try{return await window.Clerk?.session?.getToken()}catch{return null}});
+    console.log('EVIDENCE genuine registration boundary '+JSON.stringify({createWitness,clicks:browserState.clicks,createDisabled:browserState.createDisabled,signedIn:browserState.signedIn,workspaceChanged:browserState.sessionIdentity!==firstLocal,status:browserState.status,credentialChanged:!!currentCredential&&currentCredential!==first,journalPresent:!!journal,ownedProjectCount:await db.collection('projects').countDocuments({ownerId:user.id}),dispatches:dispatches.slice(-80),failures:failures.slice(-80)}));
    console.log('EVIDENCE genuine application failure '+JSON.stringify({stage,trace:safeTrace,providerCalls:provider.providerRequests.length,workspaceVisible:await workspace.count(),lockedVisible:await locked.count(),timeout:error?.name==='TimeoutError',assertion:error?.code==='ERR_ASSERTION'}));
    throw error;
   }
