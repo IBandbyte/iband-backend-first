@@ -25,7 +25,7 @@ const renewedToken=renewalRaw+'.'+sign('RSA-SHA256',Buffer.from(renewalRaw),priv
 assert.notEqual(renewedToken,token);
 const root=resolve('frontend'),entry=resolve(root,'studio-court-vite.config.mjs'),jsx=resolve(root,'studio-clerk-court.jsx');
 let server,provider,browser,vite,backendPort,clerkFixture;
-let remoteMode='active',remoteReads=0;
+let remoteMode='active',remoteReads=0,delayNextRemote=false;
 async function freePort(){const listener=net.createServer();await new Promise((r,j)=>{listener.once('error',j);listener.listen(0,'127.0.0.1',r)});const port=listener.address().port;await new Promise(r=>listener.close(r));return port;}
 async function stopChild(child){if(child&&child.exitCode===null&&child.signalCode===null){const exited=new Promise(r=>child.once('exit',r));child.kill('SIGTERM');await exited;}}
 async function launchServer(overrides={}){
@@ -46,6 +46,12 @@ try{
  clerkFixture=createServer((req,res)=>{
   remoteReads++;
   const id=req.url.split('/').at(-1);
+  if(delayNextRemote){
+   delayNextRemote=false;
+   // Deliberately late ACTIVE response must never authorize a revoked retry.
+   const stamp=Date.now();
+   setTimeout(()=>{if(!res.destroyed){res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({object:'session',id,user_id:'browser-owner',status:'active',expire_at:stamp+600000,abandon_at:stamp+600000,last_active_at:stamp,created_at:stamp-1000,updated_at:stamp,client_id:'client-fixture'}))}},4500).unref();return;
+  }
   if(remoteMode==='timeout'){setTimeout(()=>{if(!res.destroyed){res.writeHead(503);res.end()}},4500).unref();return;}
   if(remoteMode==='outage'){res.writeHead(503,{'content-type':'application/json'});res.end(JSON.stringify({errors:[{message:'controlled outage',code:'service_unavailable'}]}));return;}
   const owner=id==='foreign-session'?'foreign-browser-owner':'browser-owner';
@@ -291,6 +297,21 @@ export function ClerkProvider({children,publishableKey}){
  };
  const beforeDenials=await durableSnapshot();
  const readsBefore=remoteReads;
+ // A fresh remote lookup may recover from a deadline, but the late positive
+ // result must not override an authoritative revoked result on the next lookup.
+ delayNextRemote=true;remoteMode='active';
+ assert.equal((await (await request('/studio/read',{origin,authorization:'Bearer '+renewedToken},{projectId:filmA})).json()).ok,true);
+ assert.equal(delayNextRemote,false);
+ assert.ok(remoteReads>=readsBefore+2);
+ assert.deepEqual(await durableSnapshot(),beforeDenials);
+ delayNextRemote=true;remoteMode='revoked';
+ const latePositiveDenied=await request('/studio/native-execution-initiate',{origin,authorization:'Bearer '+renewedToken},{projectId:filmA,creatorMessage:{id:'late-positive-denied',role:'creator',text:'must not execute'}});
+ assert.equal(latePositiveDenied.status,401);
+ assert.equal((await latePositiveDenied.json()).ok,false);
+ assert.equal(delayNextRemote,false);
+ assert.deepEqual(await durableSnapshot(),beforeDenials);
+ assert.equal(provider.providerRequests.length,10);
+ console.log('EVIDENCE remote deadline fresh lookup accepted and late positive revoked retry denied');
  for(const mode of ['revoked','foreign','expired','timeout','outage']){
   remoteMode=mode;
   const denied=await request('/studio/native-execution-initiate',{origin,authorization:'Bearer '+renewedToken},{projectId:filmA,creatorMessage:{id:'denied-turn',role:'creator',text:'must not execute'}});

@@ -81,7 +81,7 @@ async function verify(){
   for(const stream of [server.stdout,server.stderr])stream.on('data',chunk=>{outputTail=(outputTail+chunk.toString()).slice(-4096);if(outputTail.includes('[mount:ok] /studio'))mounted=true;});
   server.stdout.on('data',chunk=>{
    remoteBuffer+=chunk.toString();const lines=remoteBuffer.split('\n');remoteBuffer=lines.pop();
-   for(const line of lines){const m=/^EVIDENCE remote Clerk lookup( unavailable)? (.+)$/.exec(line);if(!m)continue;try{const data=JSON.parse(m[2]);remoteTrace.push(m[1]?{unavailable:true,httpStatus:Number.isInteger(data.httpStatus)?data.httpStatus:null}:{active:data.active===true,idMatches:data.idMatches===true,expiryFuture:data.expiryFuture===true});}catch{}}
+   for(const line of lines){const deadline=/^EVIDENCE remote Clerk deadline (.+)$/.exec(line);if(deadline){try{const d=JSON.parse(deadline[1]);if(d.attempt===1||d.attempt===2)remoteTrace.push({deadline:true,attempt:d.attempt});}catch{}continue;}const m=/^EVIDENCE remote Clerk lookup( unavailable)? (.+)$/.exec(line);if(!m)continue;try{const data=JSON.parse(m[2]);remoteTrace.push(m[1]?{unavailable:true,httpStatus:Number.isInteger(data.httpStatus)?data.httpStatus:null}:{active:data.active===true,idMatches:data.idMatches===true,expiryFuture:data.expiryFuture===true});}catch{}}
   });
   await ready(server,base+'/health');
   for(let i=0;i<100&&!mounted;i++)await sleep(100);
@@ -219,9 +219,10 @@ async function verify(){
   assert.deepEqual(await snapshot(),before);assert.equal(provider.providerRequests.length,10);
   assert.equal(await readFile(resolve(root,'index.html'),'utf8'),index);assert.equal(await readFile(resolve(root,'src/main.jsx'),'utf8'),main);
   console.log('EVIDENCE genuine application durable reload and revoked request denial');
+  console.log('EVIDENCE genuine remote deadline count '+remoteTrace.filter(x=>x.deadline).length);
   }catch(error){
    await Promise.allSettled(observations);
-   console.log('EVIDENCE genuine server remote lookup summary '+JSON.stringify({total:remoteTrace.length,unavailable:remoteTrace.filter(x=>x.unavailable),inactive:remoteTrace.filter(x=>!x.unavailable&&(!x.active||!x.idMatches||!x.expiryFuture))}));
+   console.log('EVIDENCE genuine server remote lookup summary '+JSON.stringify({total:remoteTrace.filter(x=>!x.deadline).length,deadlines:remoteTrace.filter(x=>x.deadline),unavailable:remoteTrace.filter(x=>x.unavailable),inactive:remoteTrace.filter(x=>!x.deadline&&!x.unavailable&&(!x.active||!x.idMatches||!x.expiryFuture))}));
    let durable=null;
    if(observedFilm){
     const projectId=observedFilm,ownerId=user.id;
