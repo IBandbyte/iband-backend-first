@@ -74,10 +74,15 @@ async function verify(){
   provider=await startIsolatedProvider();
   const port=await freePort(),base='http://127.0.0.1:'+port;
   // Only explicit development Clerk and local provider/Mongo configuration reach the child.
-  server=spawn(process.execPath,['server.js'],{env:{PATH:env.PATH,HOME:env.HOME,NODE_ENV:'test',MONGO_URI:uri,PORT:String(port),MOVIE_MENTOR_CLERK_SECRET_KEY:key,MOVIE_MENTOR_CLERK_JWT_KEY:env.MOVIE_MENTOR_CLERK_JWT_KEY,MOVIE_MENTOR_CLERK_ISSUER:env.MOVIE_MENTOR_CLERK_ISSUER,MOVIE_MENTOR_AUDIENCE:env.MOVIE_MENTOR_AUDIENCE,MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON:env.MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON,MOVIE_MENTOR_ALLOWED_BROWSER_ORIGINS:origin,MOVIE_MENTOR_CANONICAL_STUDIO_ENABLED:'true',MOVIE_MENTOR_CLERK_SESSION_POLICY:'remote-required',IBAND_AI_PROVIDER:'openai',IBAND_AI_MODEL:'gpt-isolated',IBAND_AI_API_KEY:'isolated-only',IBAND_AI_BASE_URL:env.IBAND_AI_BASE_URL},stdio:['ignore','pipe','pipe']});
+  server=spawn(process.execPath,['server.js'],{env:{PATH:env.PATH,HOME:env.HOME,NODE_ENV:'test',STUDIO_GENUINE_CLERK_AUTH_TRACE:'true',MONGO_URI:uri,PORT:String(port),MOVIE_MENTOR_CLERK_SECRET_KEY:key,MOVIE_MENTOR_CLERK_JWT_KEY:env.MOVIE_MENTOR_CLERK_JWT_KEY,MOVIE_MENTOR_CLERK_ISSUER:env.MOVIE_MENTOR_CLERK_ISSUER,MOVIE_MENTOR_AUDIENCE:env.MOVIE_MENTOR_AUDIENCE,MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON:env.MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON,MOVIE_MENTOR_ALLOWED_BROWSER_ORIGINS:origin,MOVIE_MENTOR_CANONICAL_STUDIO_ENABLED:'true',MOVIE_MENTOR_CLERK_SESSION_POLICY:'remote-required',IBAND_AI_PROVIDER:'openai',IBAND_AI_MODEL:'gpt-isolated',IBAND_AI_API_KEY:'isolated-only',IBAND_AI_BASE_URL:env.IBAND_AI_BASE_URL},stdio:['ignore','pipe','pipe']});
   let mounted=false;
   let outputTail='';
+  const remoteTrace=[];let remoteBuffer='';
   for(const stream of [server.stdout,server.stderr])stream.on('data',chunk=>{outputTail=(outputTail+chunk.toString()).slice(-4096);if(outputTail.includes('[mount:ok] /studio'))mounted=true;});
+  server.stdout.on('data',chunk=>{
+   remoteBuffer+=chunk.toString();const lines=remoteBuffer.split('\n');remoteBuffer=lines.pop();
+   for(const line of lines){const m=/^EVIDENCE remote Clerk lookup( unavailable)? (.+)$/.exec(line);if(!m)continue;try{const data=JSON.parse(m[2]);remoteTrace.push(m[1]?{unavailable:true,httpStatus:Number.isInteger(data.httpStatus)?data.httpStatus:null}:{active:data.active===true,idMatches:data.idMatches===true,expiryFuture:data.expiryFuture===true});}catch{}}
+  });
   await ready(server,base+'/health');
   for(let i=0;i<100&&!mounted;i++)await sleep(100);
   assert.equal(mounted,true);
@@ -119,7 +124,7 @@ async function verify(){
   assert.equal(claims.azp,origin);
   console.log('EVIDENCE genuine application workspace admitted');
   const trace=[],observations=[];
-  let observedFilm=null,previousCredential=null,previousClaims=null;
+  let observedFilm=null,previousCredential=null,previousClaims=null,lastDeniedCredential=null;
   page.on('response',res=>{
    const u=new URL(res.url());
    if(u.origin!==base||!/^\/studio\/[a-z-]+$/.test(u.pathname))return;
@@ -129,6 +134,7 @@ async function verify(){
      const raw=await res.request().headerValue('authorization');
      const jwt=raw?.startsWith('Bearer ')?raw.slice(7):null;
      if(jwt){
+      if(res.status()===401)lastDeniedCredential=jwt;
       const claims=JSON.parse(Buffer.from(jwt.split('.')[1],'base64url').toString('utf8'));
       row.credential={changed:previousCredential!==null&&previousCredential!==jwt,sameSession:claims.sid===sessionId,sameSubject:claims.sub===user.id,samePreviousSession:previousClaims===null||previousClaims.sid===claims.sid,remainingSeconds:Math.floor(claims.exp-Date.now()/1000)};
       previousCredential=jwt;previousClaims=claims;
@@ -215,6 +221,7 @@ async function verify(){
   console.log('EVIDENCE genuine application durable reload and revoked request denial');
   }catch(error){
    await Promise.allSettled(observations);
+   console.log('EVIDENCE genuine server remote lookup summary '+JSON.stringify({total:remoteTrace.length,unavailable:remoteTrace.filter(x=>x.unavailable),inactive:remoteTrace.filter(x=>!x.unavailable&&(!x.active||!x.idMatches||!x.expiryFuture))}));
    let durable=null;
    if(observedFilm){
     const projectId=observedFilm,ownerId=user.id;
@@ -231,6 +238,20 @@ async function verify(){
     durable={projectPresent:!!project,projectRevision:project?.revision??null,canonicalRevision:canonical?.revision??null,messages:project?.state?.conversationMessages?.length??null,handoffPresent:!!project?.state?.sessionHandoff,bindingCount:bindings.length,admissionCount:admissions.length,activeWriter:!!canonical?.activeWriterFence,boundWriterMatches:!!canonical?.activeWriterFence&&canonical.activeWriterFence===canonical.nativeExecutionBoundWriterFence,matchingBinding:bindings.some(x=>x.fence===canonical?.activeWriterFence),matchingAdmission:admissions.some(x=>x.fence===canonical?.activeWriterFence&&x.status==='admitted'),executionCount:executions.length,executionPhases:executions.map(x=>allowedPhase.has(x.phase)?x.phase:'other'),receiptCount:receipts.length,consumedUnits:entitlement?.consumedUnits??null,reservedUnits:entitlement?.reservedUnits??null};
    }
    console.log('EVIDENCE genuine settlement durable state '+JSON.stringify(durable));
+   if(lastDeniedCredential){
+    const probe={offlineAccepted:false,remoteAccepted:false,remoteStatus:'unknown',remoteIdentityMatches:false,remoteExpiryFuture:false};
+    const allowedCodes=new Set(['MOVIE_MENTOR_RECOVERY_CLERK_TOKEN_VERIFICATION_FAILED','MOVIE_MENTOR_RECOVERY_CLERK_ISSUER_MISMATCH','MOVIE_MENTOR_RECOVERY_CLERK_AUDIENCE_MISMATCH']);
+    const allowedReasons=new Set(['token-expired','token-not-active-yet','token-issued-in-the-future','token-invalid-signature','token-invalid-audience','token-invalid-authorized-parties']);
+    try{probe.offlineAccepted=(await composition.verifyCredential(input(lastDeniedCredential))).verified===true;}catch(e){probe.offlineCode=allowedCodes.has(e?.code)?e.code:'other';probe.offlineReason=allowedReasons.has(e?.cause?.reason)?e.cause.reason:'other';}
+    try{probe.remoteAccepted=(await verifyCredential(input(lastDeniedCredential))).verified===true;}catch(e){probe.remoteDenial=['clerk-session-denied','clerk-session-unavailable'].includes(e?.message)?e.message:'other';}
+    try{
+     const current=await sdk.sessions.getSession(sessionId);
+     probe.remoteStatus=['active','revoked','ended','expired','abandoned','removed','pending'].includes(current.status)?current.status:'other';
+     probe.remoteIdentityMatches=current.id===sessionId&&current.userId===user.id;
+     probe.remoteExpiryFuture=Number.isFinite(current.expireAt)&&current.expireAt>Date.now();
+    }catch(e){probe.remoteHttpStatus=Number.isInteger(e?.status)?e.status:null;}
+    console.log('EVIDENCE genuine denied credential probe '+JSON.stringify(probe));
+   }
    const safeTrace=trace.slice(-80);
    console.log('EVIDENCE genuine application failure '+JSON.stringify({stage,trace:safeTrace,providerCalls:provider.providerRequests.length,workspaceVisible:await workspace.count(),lockedVisible:await locked.count(),timeout:error?.name==='TimeoutError',assertion:error?.code==='ERR_ASSERTION'}));
    throw error;

@@ -15,7 +15,17 @@ export function createConfiguredClerkSessionAuthority(env=process.env){
  const key=typeof env.MOVIE_MENTOR_CLERK_SECRET_KEY==='string'?env.MOVIE_MENTOR_CLERK_SECRET_KEY.trim():'';
  if(!/^sk_(test|live)_\S+$/.test(key))throw Error('clerk-session-authority-unconfigured');
  const client=createClerkClient({secretKey:key});
- return createClerkSessionAuthority({readSession:id=>client.sessions.getSession(id)});
+ const trace=env.NODE_ENV==='test'&&env.STUDIO_GENUINE_CLERK_AUTH_TRACE==='true'&&key.startsWith('sk_test_');
+ return createClerkSessionAuthority({readSession:async id=>{
+  try{
+   const session=await client.sessions.getSession(id);
+   if(trace)console.log('EVIDENCE remote Clerk lookup '+JSON.stringify({active:session.status==='active',idMatches:session.id===id,expiryFuture:Number.isFinite(session.expireAt)&&session.expireAt>Date.now()}));
+   return session;
+  }catch(error){
+   if(trace)console.log('EVIDENCE remote Clerk lookup unavailable '+JSON.stringify({httpStatus:Number.isInteger(error?.status)?error.status:null}));
+   throw error;
+  }
+ }});
 }
 export function bindClerkSessionVerification(verifyCredential,sessionAuthority){
  if(typeof verifyCredential!=='function'||typeof sessionAuthority?.assertActive!=='function')throw Error('clerk-session-authority-unconfigured');
