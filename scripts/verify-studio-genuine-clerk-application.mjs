@@ -118,26 +118,38 @@ async function verify(){
   const claims=JSON.parse(Buffer.from(first.split('.')[1],'base64url').toString('utf8'));
   assert.equal(claims.azp,origin);
   console.log('EVIDENCE genuine application workspace admitted');
-  stage='durable-conversation';
+  const trace=[];
+  page.on('response',res=>{const u=new URL(res.url());if(u.origin===base&&u.pathname.startsWith('/studio/'))trace.push({path:u.pathname,status:res.status()});});
+  try{
+  stage='durable-conversation-browser-identity';
   const selected=page.getByLabel('Selected film identity'),conversation=page.getByLabel('Canonical conversation');
   const picker=page.getByRole('combobox',{name:'Your saved movie projects',exact:true});
   const localSession=page.getByLabel('Creator browser session identity',{exact:true});
   const firstLocal=await localSession.textContent();
+  stage='durable-conversation-create-film';
   await page.getByRole('button',{name:'Create film',exact:true}).click();await selected.waitFor();
   const film=await selected.textContent();assert.match(film,/^movie-project-/);
+  console.log('EVIDENCE genuine film created');
   const send=async message=>{
+   stage='durable-conversation-edit-admission';
    await page.getByRole('button',{name:'Request editing'}).click();
+   stage='durable-conversation-editor-ready';
    await page.getByRole('textbox',{name:'Creator message',exact:true}).fill(message);
+   stage='durable-conversation-submit';
    await page.getByRole('button',{name:'Send to Movie Mentor'}).click();
+   stage='durable-conversation-publication';
    await conversation.getByText(message,{exact:false}).waitFor({timeout:60000});
    await page.getByRole('button',{name:'Request editing'}).waitFor();
+   await page.waitForFunction(()=>!document.querySelector('textarea')||document.querySelector('textarea').disabled);
   };
   await send('Genuine application opening scene');
+  stage='durable-conversation-mongo-readback';
   const original=await db.collection('projects').findOne({_id:film,ownerId:user.id});
   assert.equal(original.state.conversationMessages.length,2);
   assert.equal(original.state.sessionHandoff.value.lastCreatorMessage,'Genuine application opening scene');
   assert.equal(provider.providerRequests.length,5);
   assert.equal((await entitlements.findOne({principalId:user.id})).consumedUnits,1);
+  stage='durable-conversation-film-discovery';
   await page.getByRole('button',{name:'Find my saved movies',exact:true}).click();
   await page.waitForFunction(id=>[...document.querySelector('[aria-label="Your saved movie projects"]').options].some(o=>o.value===id),film);
   assert.deepEqual(await picker.locator('option').evaluateAll(xs=>xs.map(x=>x.value).filter(Boolean)),[film]);
@@ -180,6 +192,11 @@ async function verify(){
   assert.deepEqual(await snapshot(),before);assert.equal(provider.providerRequests.length,10);
   assert.equal(await readFile(resolve(root,'index.html'),'utf8'),index);assert.equal(await readFile(resolve(root,'src/main.jsx'),'utf8'),main);
   console.log('EVIDENCE genuine application durable reload and revoked request denial');
+  }catch(error){
+   const safeTrace=trace.filter(x=>/^\/studio\/[a-z-]+$/.test(x.path)).slice(-80);
+   console.log('EVIDENCE genuine application failure '+JSON.stringify({stage,trace:safeTrace,providerCalls:provider.providerRequests.length,workspaceVisible:await workspace.count(),lockedVisible:await locked.count(),timeout:error?.name==='TimeoutError',assertion:error?.code==='ERR_ASSERTION'}));
+   throw error;
+  }
  }finally{
   try{
    if(sessionId&&sessionOwned){
