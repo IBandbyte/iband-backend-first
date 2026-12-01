@@ -95,7 +95,14 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
   const strict=publication.strictAuthority({execution:execution.authority,accounting:accounting.authority});
   const router=express.Router();
   // No public generic turn route: only the authenticated, durably bound input reaches it.
-  const turns=createMovieMentorTurnRouter({requestAuthority,inferenceSpendAuthority:spend.authority,inferenceExecutionAuthority:execution.authority,inferenceSettlementAuthority:accounting.authority});
+  const turns=createMovieMentorTurnRouter({
+   requestAuthority,
+   inferenceSpendAuthority:spend.authority,
+   inferenceExecutionAuthority:execution.authority,
+   inferenceSettlementAuthority:accounting.authority,
+   atomicCreatorStateReadiness:async()=>atomicAccept,
+   requireAtomicCreatorStateOperation:true
+  });
   router.post('/native-execution-initiate',async(req,res,next)=>{
    try{
     const token=req.get('authorization')?.replace(/^Bearer /,'');
