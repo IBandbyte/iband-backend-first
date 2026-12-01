@@ -131,6 +131,7 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
    if(!(await vault.resolve({token})).ok||!await registrationIntents.findOne({ownerId,projectId}))return {ok:false};
    try{const result=await nativeCreation.establishFromRequest({request:{headers:{authorization:'Bearer '+token}},projectId,identity});return {success:true,...result}}catch{return {ok:false}}
   });
+  const validFilmBrief=x=>x&&x.mode==='ai-movie'&&typeof x.prompt==='string'&&x.prompt.length<=12000&&!x.prompt.includes(String.fromCharCode(0));
   // Discovery derives the vault from authenticated ownership, never a browser-supplied ID.
   post('/owned-films',async({token})=>{
    const ownerId=await authenticateOwner(token);
@@ -150,7 +151,8 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
     const project=await projects.findOne({_id:item.id,ownerId});
     if(own?.authorized!==true||!project)return {ok:false};
     if(item.title!==undefined&&(typeof item.title!=='string'||!item.title.trim()||item.title.length>120))return {ok:false};
-    films.push({projectId:item.id,...(item.title===undefined?{}:{title:item.title})});
+    if(item.brief!==undefined&&!validFilmBrief(item.brief))return {ok:false};
+    films.push({projectId:item.id,...(item.title===undefined?{}:{title:item.title}),...(item.brief===undefined?{}:{brief:{mode:'ai-movie',prompt:item.brief.prompt}})});
    }
    const after=await vault.resolve({token});
    const current=await gate.states.findOne({_id:v._id,ownerId,revision:v.revision,revoked:false});
@@ -183,6 +185,34 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
     if(changed.modifiedCount!==1)throw Error('film-title-revision-conflict');
     await gate.ledger.insertOne({projectId:v.projectId,ownerId,ownershipRevision:v.ownershipRevision,revision,operationId:'film-title:'+entry.id,entry,stateDigest:hash(next),fullOutboxDigest:hash(next.durablePublicationOutbox)},{session});
     return {ok:true,projectId,title:normalized,revision};
+   },{readConcern:{level:'snapshot'},writeConcern:{w:'majority'}})}finally{await session.endSession()}
+  });
+  // Planning metadata remains separate from canonical conversation revisions.
+  post('/film-brief',async({token,projectId,brief,expectedRevision})=>{
+   const ownerId=await authenticateOwner(token);
+   if(!ownerId||typeof projectId!=='string'||!validFilmBrief(brief)||!Number.isSafeInteger(expectedRevision)||expectedRevision<0)return {ok:false};
+   const normalized={mode:'ai-movie',prompt:brief.prompt},proof=await vault.resolve({token});
+   if(!proof.ok)return {ok:false};
+   const own=await ownershipAuthority.authorizeProject({principal:{authenticated:true,principalId:ownerId},projectId});
+   if(own?.authorized!==true)return {ok:false};
+   const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+   const session=client.startSession();
+   try{return await session.withTransaction(async()=>{
+    const binding=await bindings.findOne({ownerId,vaultId:proof.vaultId,revoked:false},{session});
+    const v=await gate.states.findOne({projectId:proof.vaultId,ownerId,revision:expectedRevision,revoked:false,activeAdoptionGrant:{$exists:false}},{session});
+    const p=await projects.findOne({_id:projectId,ownerId},{session});
+    const c=await gate.states.findOne({projectId,ownerId,ownershipRevision:own.ownershipRevision,revoked:false},{session});
+    if(!binding||!v||!p||!c||c.activeWriterFence||c.activeAdoptionGrant||v.state?.content?.activeProjectId!==projectId||!Array.isArray(v.state?.content?.projects)||!v.state.content.projects.some(x=>x.id===projectId&&x.ownerId===ownerId))return {ok:false};
+    const records=await gate.ledger.find({projectId:v.projectId,ownerId,ownershipRevision:v.ownershipRevision},{session}).sort({revision:1}).toArray();
+    const outbox=v.state.durablePublicationOutbox;
+    if(!Array.isArray(outbox)||!records.length||records.length!==outbox.length||records.some((r,i)=>hash(r.entry)!==hash(outbox[i]))||records.at(-1).stateDigest!==hash(v.state)||records.at(-1).fullOutboxDigest!==hash(outbox))return {ok:false};
+    const content={...v.state.content,projects:v.state.content.projects.map(x=>x.id===projectId?{...x,brief:normalized}:x)};
+    const revision=v.revision+1,entry={id:randomUUID(),status:'pending',committedStateVersion:outbox.length+1,snapshotDigest:hash({content,revision})};
+    const next={...v.state,content,durablePublicationOutbox:[...outbox,entry]};
+    const changed=await gate.states.updateOne({_id:v._id,revision:expectedRevision,revoked:false},{$set:{revision,state:next}},{session});
+    if(changed.modifiedCount!==1)throw Error('film-brief-revision-conflict');
+    await gate.ledger.insertOne({projectId:v.projectId,ownerId,ownershipRevision:v.ownershipRevision,revision,operationId:'film-brief:'+entry.id,entry,stateDigest:hash(next),fullOutboxDigest:hash(next.durablePublicationOutbox)},{session});
+    return {ok:true,projectId,brief:normalized,revision};
    },{readConcern:{level:'snapshot'},writeConcern:{w:'majority'}})}finally{await session.endSession()}
   });
   post('/selection-read',selection.read);

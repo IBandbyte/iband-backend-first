@@ -157,6 +157,14 @@ async function verify(){
   await page.getByRole('button',{name:'Create film',exact:true}).click();await selected.waitFor();
   const film=await selected.textContent();assert.match(film,/^movie-project-/);observedFilm=film;
   console.log('EVIDENCE genuine film created');
+  stage='genuine-film-brief';
+  await page.getByText('Film brief and guided prompts',{exact:true}).click();
+  const briefText='A genuine authenticated film planning brief';
+  await page.getByLabel('Tell me what you have in mind',{exact:true}).fill(briefText);
+  await page.getByRole('button',{name:'Save film brief',exact:true}).click();
+  await page.getByText('Film brief saved.',{exact:true}).waitFor({timeout:60000});
+  assert.equal(await page.getByLabel('Saved film brief').textContent(),briefText);
+  assert.equal(provider.providerRequests.length,0);
   const send=async message=>{
    stage='durable-conversation-edit-admission';
    await page.getByRole('button',{name:'Request editing'}).click();
@@ -186,6 +194,7 @@ async function verify(){
   assert.equal(documents,1);assert.equal(await page.evaluate(()=>performance.getEntriesByType('navigation')[0]?.type),'reload');
   await workspace.waitFor({timeout:60000});await conversation.getByText('Genuine application opening scene',{exact:false}).waitFor({timeout:60000});
   assert.equal(await selected.textContent(),film);
+  await page.waitForFunction(t=>document.querySelector('[aria-label="Saved film brief"]')?.textContent===t,briefText);
   assert.notEqual(await localSession.textContent(),firstLocal);
   assert.equal(await page.evaluate(()=>window.Clerk.session.id),sessionId);
   assert.deepEqual(await db.collection('projects').findOne({_id:film}),original);

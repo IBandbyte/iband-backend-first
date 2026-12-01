@@ -51,9 +51,9 @@ jobs:
       - name: Pin application frontend
         run: |
           git init frontend
-          git -C frontend fetch --depth=1 https://github.com/IBandbyte/Iband-frontend-first.git 902197c1007baebdbeac4f1b0c50abc2e164abe1
+          git -C frontend fetch --depth=1 https://github.com/IBandbyte/Iband-frontend-first.git 3bc0acba0367298c43406d78fd65858edc99f31d
           git -C frontend checkout --detach FETCH_HEAD
-          test "$(git -C frontend rev-parse HEAD)" = 902197c1007baebdbeac4f1b0c50abc2e164abe1
+          test "$(git -C frontend rev-parse HEAD)" = 3bc0acba0367298c43406d78fd65858edc99f31d
       - name: Install actual frontend dependencies
         run: npm install --prefix frontend --no-package-lock --ignore-scripts --no-audit --no-fund
       - name: Verify genuine Clerk through actual application

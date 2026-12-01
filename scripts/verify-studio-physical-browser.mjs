@@ -137,7 +137,35 @@ export function ClerkProvider({children,publishableKey}){
  const firstSession=await sessionIdentity.textContent();
  assert.match(firstSession,/^[0-9a-f-]{36}$/i);
  const filmA=await create();assert.match(filmA,/^movie-project-/);
- await send('Film A opening scene');
+ const planning=page.getByRole('group',{name:'Film planning'});
+ await page.getByText('Film brief and guided prompts',{exact:true}).click();
+ const briefInput=page.getByLabel('Tell me what you have in mind',{exact:true});
+ const briefText='A winter mystery at a quiet railway station';
+ const beforeBrief=await db.collection('projects').findOne({_id:filmA});
+ await briefInput.fill(briefText);
+ await page.getByRole('button',{name:'Save film brief',exact:true}).click();
+ await page.getByText('Film brief saved.',{exact:true}).waitFor();
+ assert.equal(await page.getByLabel('Saved film brief').textContent(),briefText);
+ assert.deepEqual(await db.collection('projects').findOne({_id:filmA}),beforeBrief);
+ assert.equal(provider.providerRequests.length,0);
+ const briefVault=await authority.vault.resolve({token});
+ const briefState=await db.collection('provenance_states').findOne({projectId:briefVault.vaultId});
+ assert.deepEqual(briefState.state.content.projects.find(x=>x.id===filmA).brief,{mode:'ai-movie',prompt:briefText});
+ for(const body of [{projectId:filmA,brief:{mode:'ai-movie',prompt:'stale'},expectedRevision:briefState.revision-1},{projectId:filmA,brief:{mode:'unsupported',prompt:'invalid'},expectedRevision:briefState.revision}]){
+  assert.equal((await (await request('/studio/film-brief',{origin,authorization:'Bearer '+token},body)).json()).ok,false);
+ }
+ assert.deepEqual(await db.collection('provenance_states').findOne({projectId:briefVault.vaultId}),briefState);
+ await page.getByRole('button',{name:'Request editing'}).click();
+ await page.getByRole('button',{name:'Use saved brief in conversation'}).click();
+ assert.equal(await page.getByRole('textbox',{name:'Creator message',exact:true}).inputValue(),briefText);
+ assert.equal(provider.providerRequests.length,0);
+ await page.getByRole('textbox',{name:'Creator message',exact:true}).fill('Film A opening scene');
+ await page.getByRole('button',{name:'Send to Movie Mentor'}).click();
+ await conversation.getByText('Film A opening scene',{exact:false}).waitFor();
+ await page.getByRole('button',{name:'Request editing'}).waitFor();
+ await page.waitForFunction(()=>!document.querySelector('textarea')||document.querySelector('textarea').disabled||!document.querySelector('textarea').closest('details')?.open);
+
+
  assert.equal(provider.providerRequests.length,5);assert.equal((await entitlements.findOne({principalId:'browser-owner'})).consumedUnits,1);
  const original=await db.collection('projects').findOne({_id:filmA});
  const firstHandoff=original.state.sessionHandoff;
@@ -164,6 +192,7 @@ export function ClerkProvider({children,publishableKey}){
  assert.equal(await selected.textContent(),filmA);
  assert.deepEqual(await db.collection('projects').findOne({_id:filmA}),original);
  const filmB=await create();
+ assert.equal(await page.getByLabel('Saved film brief').textContent(),'');
  const originalB=await db.collection('projects').findOne({_id:filmB});
  await saveTitle('The Last Horizon');
  assert.equal(await selected.textContent(),filmB);
@@ -214,6 +243,9 @@ export function ClerkProvider({children,publishableKey}){
   throw error;
  }finally{page.off('response',observe);page.off('requestfailed',failed);page.off('request',navigation)}
  assert.equal(await selected.textContent(),filmA);
+ await page.waitForFunction(t=>document.querySelector('[aria-label="Saved film brief"]')?.textContent===t,briefText);
+ assert.equal(await page.getByLabel('Saved film brief').textContent(),briefText);
+ console.log('GREEN APPLICATION_STUDIO_GUIDED_FILM_BRIEF_DURABLE_ISOLATED_RELOAD');
  await page.waitForFunction(()=>document.querySelector('[aria-label="Selected movie title"]')?.textContent==='Midnight Door');
  assert.deepEqual(await savedTitles(),{[filmA]:'Midnight Door',[filmB]:'The Last Horizon'});
  const reloadedSession=await sessionIdentity.textContent();
