@@ -118,8 +118,29 @@ async function verify(){
   const claims=JSON.parse(Buffer.from(first.split('.')[1],'base64url').toString('utf8'));
   assert.equal(claims.azp,origin);
   console.log('EVIDENCE genuine application workspace admitted');
-  const trace=[];
-  page.on('response',res=>{const u=new URL(res.url());if(u.origin===base&&u.pathname.startsWith('/studio/'))trace.push({path:u.pathname,status:res.status()});});
+  const trace=[],observations=[];
+  let observedFilm=null,previousCredential=null,previousClaims=null;
+  page.on('response',res=>{
+   const u=new URL(res.url());
+   if(u.origin!==base||!/^\/studio\/[a-z-]+$/.test(u.pathname))return;
+   const row={path:u.pathname,status:res.status()};trace.push(row);
+   observations.push((async()=>{
+    try{
+     const raw=await res.request().headerValue('authorization');
+     const jwt=raw?.startsWith('Bearer ')?raw.slice(7):null;
+     if(jwt){
+      const claims=JSON.parse(Buffer.from(jwt.split('.')[1],'base64url').toString('utf8'));
+      row.credential={changed:previousCredential!==null&&previousCredential!==jwt,sameSession:claims.sid===sessionId,sameSubject:claims.sub===user.id,samePreviousSession:previousClaims===null||previousClaims.sid===claims.sid,remainingSeconds:Math.floor(claims.exp-Date.now()/1000)};
+      previousCredential=jwt;previousClaims=claims;
+     }
+     const body=await res.json(),sent=res.request().postDataJSON();
+     row.ok=body?.ok===true;row.success=body?.success===true;
+     if(u.pathname==='/studio/strict-conversation-settle'){
+      row.settlement={projectMatches:body?.projectId===sent?.projectId,operationMatches:body?.operationId===sent?.operationId,turnMatches:body?.creatorTurnId===sent?.creatorTurnId,revisionMatches:body?.committedRevision===sent?.expectedRevision+1,commitPresent:typeof body?.serverCommitId==='string'&&body.serverCommitId.length>0};
+     }
+    }catch{row.observationUnavailable=true;}
+   })());
+  });
   try{
   stage='durable-conversation-browser-identity';
   const selected=page.getByLabel('Selected film identity'),conversation=page.getByLabel('Canonical conversation');
@@ -128,7 +149,7 @@ async function verify(){
   const firstLocal=await localSession.textContent();
   stage='durable-conversation-create-film';
   await page.getByRole('button',{name:'Create film',exact:true}).click();await selected.waitFor();
-  const film=await selected.textContent();assert.match(film,/^movie-project-/);
+  const film=await selected.textContent();assert.match(film,/^movie-project-/);observedFilm=film;
   console.log('EVIDENCE genuine film created');
   const send=async message=>{
    stage='durable-conversation-edit-admission';
@@ -193,7 +214,24 @@ async function verify(){
   assert.equal(await readFile(resolve(root,'index.html'),'utf8'),index);assert.equal(await readFile(resolve(root,'src/main.jsx'),'utf8'),main);
   console.log('EVIDENCE genuine application durable reload and revoked request denial');
   }catch(error){
-   const safeTrace=trace.filter(x=>/^\/studio\/[a-z-]+$/.test(x.path)).slice(-80);
+   await Promise.allSettled(observations);
+   let durable=null;
+   if(observedFilm){
+    const projectId=observedFilm,ownerId=user.id;
+    const [project,canonical,bindings,admissions,executions,receipts,entitlement]=await Promise.all([
+     db.collection('projects').findOne({_id:projectId,ownerId}),
+     db.collection('provenance_states').findOne({projectId,ownerId}),
+     db.collection('native_execution_initiation_bindings').find({projectId,ownerId}).toArray(),
+     db.collection('server_writable_admissions').find({projectId,ownerId}).toArray(),
+     db.collection('movie_mentor_inference_execution').find({projectId,principalId:ownerId}).toArray(),
+     db.collection('studio_conversation_receipts').find({projectId,ownerId}).toArray(),
+     entitlements.findOne({principalId:ownerId})
+    ]);
+    const allowedPhase=new Set(['settled','reserved','running','executing','completed','failed','cancelled','pending','initiated','result-ready','result-finalized']);
+    durable={projectPresent:!!project,projectRevision:project?.revision??null,canonicalRevision:canonical?.revision??null,messages:project?.state?.conversationMessages?.length??null,handoffPresent:!!project?.state?.sessionHandoff,bindingCount:bindings.length,admissionCount:admissions.length,activeWriter:!!canonical?.activeWriterFence,boundWriterMatches:!!canonical?.activeWriterFence&&canonical.activeWriterFence===canonical.nativeExecutionBoundWriterFence,matchingBinding:bindings.some(x=>x.fence===canonical?.activeWriterFence),matchingAdmission:admissions.some(x=>x.fence===canonical?.activeWriterFence&&x.status==='admitted'),executionCount:executions.length,executionPhases:executions.map(x=>allowedPhase.has(x.phase)?x.phase:'other'),receiptCount:receipts.length,consumedUnits:entitlement?.consumedUnits??null,reservedUnits:entitlement?.reservedUnits??null};
+   }
+   console.log('EVIDENCE genuine settlement durable state '+JSON.stringify(durable));
+   const safeTrace=trace.slice(-80);
    console.log('EVIDENCE genuine application failure '+JSON.stringify({stage,trace:safeTrace,providerCalls:provider.providerRequests.length,workspaceVisible:await workspace.count(),lockedVisible:await locked.count(),timeout:error?.name==='TimeoutError',assertion:error?.code==='ERR_ASSERTION'}));
    throw error;
   }
