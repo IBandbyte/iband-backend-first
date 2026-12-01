@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {bindClerkSessionVerification} from './MovieMentorClerkSessionAuthority.mjs';
 import express from 'express';
 import {createHash,randomUUID} from 'node:crypto';
@@ -26,7 +27,25 @@ import {createStudioVaultExpressRouter} from './isolated-studio-vault-express-ro
 export async function createMovieMentorStudioAuthority({connection=mongoose.connection,env=process.env,sessionAuthority=null}={}){
  const auth=createMovieMentorProductionAuthenticationComposition({env});
  if(!auth.ready||!isMovieMentorProductionAuthenticationOwnerProof(auth,auth.getStatus()))throw Error('studio-authentication-unavailable');
- const verifyCredential=sessionAuthority?bindClerkSessionVerification(auth.verifyCredential,sessionAuthority):auth.verifyCredential;
+ const remoteVerify=sessionAuthority?bindClerkSessionVerification(auth.verifyCredential,sessionAuthority):auth.verifyCredential;
+ // A single HTTP request shares its authenticated principal evidence, never another
+ // request's result. Internal service calls outside ingress still verify independently.
+ const requestScope=new AsyncLocalStorage();
+ const withRequestAuthentication=(token,res,next)=>{
+  const scope={token,active:true,proof:null};
+  const close=()=>{scope.active=false;scope.token=null;scope.proof=null;};
+  res.once('finish',close);res.once('close',close);
+  return requestScope.run(scope,next);
+ };
+ async function verifyCredential(input){
+  const scope=requestScope.getStore();
+  if(!scope)return remoteVerify(input);
+  if(!scope.active||input.credential!==scope.token||input.expectedIssuer!==auth.expectedIssuer||input.expectedAudience!==auth.expectedAudience)throw Error('studio-request-authentication-denied');
+  if(!scope.proof)scope.proof=Promise.resolve().then(()=>remoteVerify(input));
+  const evidence=await scope.proof;
+  if(!scope.active||evidence?.verified!==true||!Number.isFinite(Date.parse(evidence.expiresAt))||Date.parse(evidence.expiresAt)<=Date.now())throw Error('studio-request-authentication-denied');
+  return evidence;
+ }
  if(connection!==mongoose.connection)throw Error('studio-ownership-connection-mismatch');
  const {db,client}=createMovieMentorCanonicalAtomicMongoConnection(connection);
  const ownershipAuthority=createMovieMentorProjectOwnershipAuthority();
@@ -240,5 +259,5 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
  function canonicalPublication(){return canonicalExecution().strict;
  }
  const vaultRouter=createStudioVaultExpressRouter({authority:vault,authenticateOwner});
- return Object.freeze({authenticateOwner,vault,selection,provenance,gate,registration,establishAndRegister,atomicAccept,vaultRouter,bindCreatorTurn:publication.bind,canonicalPublication,canonicalExecution});
+ return Object.freeze({authenticateOwner,withRequestAuthentication,vault,selection,provenance,gate,registration,establishAndRegister,atomicAccept,vaultRouter,bindCreatorTurn:publication.bind,canonicalPublication,canonicalExecution});
 }

@@ -32,8 +32,11 @@ export async function mountMovieMentorStudioServerIngress({app,browserOriginAuth
     if(!browserOriginAuthority.authorizeRequest({origin:req.get('Origin')||null,path:'/studio'}).allowed)return res.status(403).json({ok:false});
     if(mongoose.connection.readyState!==1)return res.status(503).json({ok:false});
     const match=/^Bearer ([^\s]+)$/.exec(req.get('authorization')||'');
-    try{if(!match||!await authority.authenticateOwner(match[1]))return res.status(401).json({ok:false});}catch{return res.status(503).json({ok:false});}
-    return next();
+    if(!match)return res.status(401).json({ok:false});
+    return authority.withRequestAuthentication(match[1],res,async()=>{
+     try{if(!await authority.authenticateOwner(match[1]))return res.status(401).json({ok:false});}catch{return res.status(503).json({ok:false});}
+     return next();
+    });
    },composed.router);
    mounted=true;reason='studio-canonical-owner-proven';
   }catch{reason='studio-readiness-unproven';}

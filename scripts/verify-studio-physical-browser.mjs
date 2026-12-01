@@ -53,6 +53,7 @@ try{
    setTimeout(()=>{if(!res.destroyed){res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({object:'session',id,user_id:'browser-owner',status:'active',expire_at:stamp+600000,abandon_at:stamp+600000,last_active_at:stamp,created_at:stamp-1000,updated_at:stamp,client_id:'client-fixture'}))}},4500).unref();return;
   }
   if(remoteMode==='timeout'){setTimeout(()=>{if(!res.destroyed){res.writeHead(503);res.end()}},4500).unref();return;}
+  if(remoteMode==='rate-limit'){res.writeHead(429,{'content-type':'application/json','retry-after':'1'});res.end(JSON.stringify({errors:[{message:'controlled rate limit',code:'rate_limit_exceeded'}]}));return;}
   if(remoteMode==='outage'){res.writeHead(503,{'content-type':'application/json'});res.end(JSON.stringify({errors:[{message:'controlled outage',code:'service_unavailable'}]}));return;}
   const owner=id==='foreign-session'?'foreign-browser-owner':'browser-owner';
   const stamp=Date.now();
@@ -344,7 +345,7 @@ export function ClerkProvider({children,publishableKey}){
  assert.deepEqual(await durableSnapshot(),beforeDenials);
  assert.equal(provider.providerRequests.length,10);
  console.log('EVIDENCE remote deadline fresh lookup accepted and late positive revoked retry denied');
- for(const mode of ['revoked','foreign','expired','timeout','outage']){
+ for(const mode of ['revoked','foreign','expired','timeout','outage','rate-limit']){
   remoteMode=mode;
   const denied=await request('/studio/native-execution-initiate',{origin,authorization:'Bearer '+renewedToken},{projectId:filmA,creatorMessage:{id:'denied-turn',role:'creator',text:'must not execute'}});
   assert.equal(denied.status,401,mode);
@@ -353,7 +354,20 @@ export function ClerkProvider({children,publishableKey}){
   assert.equal(provider.providerRequests.length,10);
  }
  remoteMode='active';
+ const readsAtRecovery=remoteReads;
  assert.equal((await (await request('/studio/read',{origin,authorization:'Bearer '+renewedToken},{projectId:filmA})).json()).ok,true);
+ assert.equal(remoteReads-readsAtRecovery,1,'nested authentication must share one fresh request proof');
+ const beforeSecondRead=remoteReads;
+ assert.equal((await (await request('/studio/read',{origin,authorization:'Bearer '+renewedToken},{projectId:filmA})).json()).ok,true);
+ assert.equal(remoteReads-beforeSecondRead,1,'each HTTP request must perform a fresh lookup');
+ remoteMode='revoked';
+ const beforeRevokedRead=remoteReads;
+ assert.equal((await request('/studio/read',{origin,authorization:'Bearer '+renewedToken},{projectId:filmA})).status,401);
+ assert.equal(remoteReads-beforeRevokedRead,1);
+ assert.deepEqual(await durableSnapshot(),beforeDenials);
+ assert.equal(provider.providerRequests.length,10);
+ remoteMode='active';
+ console.log('EVIDENCE request scoped remote proof one lookup per request fresh revocation and rate limit denial');
  assert.ok(remoteReads>=readsBefore+6);
  console.log('GREEN APPLICATION_STUDIO_ACTUAL_SERVER_REMOTE_REQUIRED_REVOCATION_OUTAGE_NO_MUTATION');
 }finally{
