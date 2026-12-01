@@ -145,6 +145,10 @@ async function verify(){
      }
      const body=await res.json(),sent=res.request().postDataJSON();
      row.ok=body?.ok===true;row.success=body?.success===true;
+      if(u.pathname==='/studio/native-registration-intent'){
+       const validProject=value=>typeof value==='string'&&/^movie-project-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+       row.registration={requestProjectPresent:Object.hasOwn(sent||{},'projectId'),requestProjectValid:validProject(sent?.projectId),enabled:body?.enabled===true,responseProjectPresent:Object.hasOwn(body||{},'projectId'),responseProjectValid:validProject(body?.projectId),projectMatches:validProject(sent?.projectId)&&sent.projectId===body?.projectId};
+      }
      if(u.pathname==='/studio/strict-conversation-settle'){
       row.settlement={projectMatches:body?.projectId===sent?.projectId,operationMatches:body?.operationId===sent?.operationId,turnMatches:body?.creatorTurnId===sent?.creatorTurnId,revisionMatches:body?.committedRevision===sent?.expectedRevision+1,commitPresent:typeof body?.serverCommitId==='string'&&body.serverCommitId.length>0};
      }
