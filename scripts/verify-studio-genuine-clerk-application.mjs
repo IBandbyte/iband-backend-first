@@ -1,0 +1,199 @@
+import assert from 'node:assert/strict';
+import {chromium} from 'playwright';
+import {clerkSetup,setupClerkTestingToken} from '@clerk/testing/playwright';
+import {createClerkClient} from '@clerk/backend';
+import {spawn} from 'node:child_process';
+import {resolve} from 'node:path';
+import {readFile} from 'node:fs/promises';
+import net from 'node:net';
+import mongoose from 'mongoose';
+import {createMovieMentorProductionAuthenticationComposition,isMovieMentorProductionAuthenticationOwnerProof} from '../ai/MovieMentorProductionAuthenticationComposition.js';
+import {createConfiguredClerkSessionAuthority,bindClerkSessionVerification} from '../ai/studio-authority/MovieMentorClerkSessionAuthority.mjs';
+import {startIsolatedProvider} from './studio-isolated-provider-fixture.mjs';
+import {MOVIE_MENTOR_INFERENCE_EXECUTION_REQUIRED_UNIQUE_INDEXES as EXECUTION_REQUIRED} from '../ai/MovieMentorInferenceExecutionPhysicalAuthority.js';
+import {MOVIE_MENTOR_INFERENCE_SETTLEMENT_REQUIRED_UNIQUE_INDEXES as SETTLEMENT_REQUIRED} from '../ai/MovieMentorInferenceSettlementPhysicalAuthority.js';
+
+let stage='configuration';
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function freePort(){
+ const s=net.createServer();await new Promise((r,j)=>{s.once('error',j);s.listen(0,'127.0.0.1',r)});
+ const port=s.address().port;await new Promise(r=>s.close(r));return port;
+}
+async function stop(child){
+ if(child&&child.exitCode===null&&child.signalCode===null){
+  const exited=new Promise(r=>child.once('exit',r));child.kill('SIGTERM');await exited;
+ }
+}
+async function ready(child,url){
+ for(let i=0;i<200;i++){
+  if(child.exitCode!==null||child.signalCode!==null)throw Error('child-exited');
+  try{if((await fetch(url)).ok)return;}catch{}
+  await sleep(100);
+ }
+ throw Error('child-unready');
+}
+async function verify(){
+ const env=process.env;
+ if(env.STUDIO_GENUINE_CLERK_TEST!=='true')throw Error('explicit-development-test-required');
+ const key=env.MOVIE_MENTOR_CLERK_SECRET_KEY||'';
+ if(!key.startsWith('sk_test_'))throw Error('development-secret-required');
+ if(!/^user_[A-Za-z0-9]+$/.test(env.STUDIO_CLERK_TEST_USER_ID||''))throw Error('designated-test-user-required');
+ const issuer=new URL(env.MOVIE_MENTOR_CLERK_ISSUER||'');
+ if(issuer.protocol!=='https:'||!issuer.hostname.endsWith('.clerk.accounts.dev'))throw Error('development-issuer-required');
+ const composition=createMovieMentorProductionAuthenticationComposition({env});
+ if(!composition.ready||!isMovieMentorProductionAuthenticationOwnerProof(composition,composition.getStatus()))throw Error('pinned-authentication-unready');
+ const sdk=createClerkClient({secretKey:key});
+ const verifyCredential=bindClerkSessionVerification(composition.verifyCredential,createConfiguredClerkSessionAuthority(env));
+ stage='designated-test-user';
+ const user=await sdk.users.getUser(env.STUDIO_CLERK_TEST_USER_ID);
+ assert.equal(user.id,env.STUDIO_CLERK_TEST_USER_ID);
+ assert.equal(user.firstName,'Zorg');
+ assert.equal(user.lastName,'Studio Test');
+ assert.ok(user.emailAddresses.some(e=>e.emailAddress==='zorg-studio+clerk_test@example.com'));
+
+ const uri=env.MOVIE_MENTOR_ISOLATED_MONGO_URI;
+ assert.equal(uri,'mongodb://127.0.0.1:27017/studio_genuine_application?replicaSet=rs0');
+ const origin='http://127.0.0.1:4173';
+ assert.deepEqual(composition.authorizedParties,[origin]);
+ const publishableKey='pk_test_'+Buffer.from(issuer.hostname+String.fromCharCode(36)).toString('base64');
+ const root=resolve('frontend');
+ let provider,server,vite,browser,sessionId,sessionOwned=false;
+ try{
+  stage='isolated-database';
+  await mongoose.connect(uri);
+  const db=mongoose.connection.db;
+  assert.equal(db.databaseName,'studio_genuine_application');
+  assert.equal((await db.listCollections().toArray()).length,0);
+  for(const requirement of [...EXECUTION_REQUIRED,...SETTLEMENT_REQUIRED])await db.collection(requirement.collection).createIndex(requirement.key,{unique:true});
+  await db.collection('movie_mentor_provider_operation_reality').createIndex({providerCallId:1},{unique:true});
+  await db.collection('movie_mentor_result_candidate').createIndex({candidateReference:1},{unique:true});
+  for(const key of [{resultReference:1},{candidateReference:1},{executionId:1},{principalId:1,projectId:1,creatorTurnId:1},{reservationId:1}])await db.collection('movie_mentor_canonical_result').createIndex(key,{unique:true});
+  const entitlements=db.collection('movie_mentor_inference_entitlement');
+  await entitlements.insertOne({domain:'iband.movie-mentor.inference-spend',schema:1,principalId:user.id,status:'active',remainingUnits:3,reservedUnits:0,consumedUnits:0,entitlementRevision:1});
+  stage='actual-backend-startup';
+  provider=await startIsolatedProvider();
+  const port=await freePort(),base='http://127.0.0.1:'+port;
+  // Only explicit development Clerk and local provider/Mongo configuration reach the child.
+  server=spawn(process.execPath,['server.js'],{env:{PATH:env.PATH,HOME:env.HOME,NODE_ENV:'test',MONGO_URI:uri,PORT:String(port),MOVIE_MENTOR_CLERK_SECRET_KEY:key,MOVIE_MENTOR_CLERK_JWT_KEY:env.MOVIE_MENTOR_CLERK_JWT_KEY,MOVIE_MENTOR_CLERK_ISSUER:env.MOVIE_MENTOR_CLERK_ISSUER,MOVIE_MENTOR_AUDIENCE:env.MOVIE_MENTOR_AUDIENCE,MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON:env.MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON,MOVIE_MENTOR_ALLOWED_BROWSER_ORIGINS:origin,MOVIE_MENTOR_CANONICAL_STUDIO_ENABLED:'true',MOVIE_MENTOR_CLERK_SESSION_POLICY:'remote-required',IBAND_AI_PROVIDER:'openai',IBAND_AI_MODEL:'gpt-isolated',IBAND_AI_API_KEY:'isolated-only',IBAND_AI_BASE_URL:env.IBAND_AI_BASE_URL},stdio:['ignore','pipe','pipe']});
+  let mounted=false;
+  let outputTail='';
+  for(const stream of [server.stdout,server.stderr])stream.on('data',chunk=>{outputTail=(outputTail+chunk.toString()).slice(-4096);if(outputTail.includes('[mount:ok] /studio'))mounted=true;});
+  await ready(server,base+'/health');
+  for(let i=0;i<100&&!mounted;i++)await sleep(100);
+  assert.equal(mounted,true);
+  const request=(path,credential,body={})=>fetch(base+path,{method:'POST',headers:{origin,'content-type':'application/json',...(credential?{authorization:'Bearer '+credential}:{})},body:JSON.stringify(body)});
+  assert.equal((await request('/studio/selection-vault-create',null)).status,401);
+  stage='actual-frontend-startup';
+  const index=await readFile(resolve(root,'index.html'),'utf8'),main=await readFile(resolve(root,'src/main.jsx'),'utf8');
+  assert.match(index,/src="\/src\/main.jsx"/);assert.match(main,/React.StrictMode/);assert.match(main,/ClerkProvider/);assert.match(main,/MovieMentorCreatorAuthenticationBridge/);
+  // Actual pinned frontend and native Vite configuration; no Clerk alias or test entry.
+  vite=spawn(process.execPath,[resolve(root,'node_modules/vite/bin/vite.js'),'--host','127.0.0.1','--port','4173','--strictPort'],{cwd:root,env:{PATH:env.PATH,HOME:env.HOME,VITE_CLERK_PUBLISHABLE_KEY:publishableKey,VITE_API_BASE_URL:base},stdio:['ignore','ignore','ignore']});
+  const url=origin+'/studio/';
+  await ready(vite,url);
+  stage='genuine-browser-signin';
+  browser=await chromium.launch({headless:true});const page=await browser.newPage();
+  process.env.CLERK_SECRET_KEY=key;process.env.CLERK_PUBLISHABLE_KEY=publishableKey;
+  await clerkSetup();await setupClerkTestingToken({page,frontendApiUrl:issuer.hostname});
+  await page.goto(url);
+  const locked=page.getByRole('status',{name:'Studio authority locked'});
+  const workspace=page.getByRole('region',{name:'Canonical Movie Mentor workspace'});
+  await locked.waitFor();assert.equal(await workspace.count(),0);
+  await page.waitForFunction(()=>window.Clerk?.loaded===true,{},{timeout:30000});
+  assert.equal(await page.evaluate(()=>!!window.Clerk.session),false);
+  assert.equal(provider.providerRequests.length,0);
+  const ticket=await sdk.signInTokens.createSignInToken({userId:user.id,expiresInSeconds:60});
+  sessionId=await page.evaluate(async token=>{
+   const r=await window.Clerk.client.signIn.create({strategy:'ticket',ticket:token});
+   if(r.status!=='complete'||!r.createdSessionId)throw Error('incomplete');
+   return r.createdSessionId;
+  },ticket.token);
+  assert.equal((await sdk.sessions.getSession(sessionId)).userId,user.id);sessionOwned=true;
+  await page.evaluate(id=>window.Clerk.setActive({session:id}),sessionId);
+  stage='genuine-workspace-admission';
+  await workspace.waitFor({timeout:60000});
+  const issue=()=>page.evaluate(()=>window.Clerk.session.getToken({skipCache:true}));
+  const input=credential=>({credential,expectedIssuer:composition.expectedIssuer,expectedAudience:composition.expectedAudience});
+  const first=await issue();
+  const evidence=await verifyCredential(input(first));assert.equal(evidence.subject,user.id);assert.equal(evidence.sessionReference,sessionId);
+  const claims=JSON.parse(Buffer.from(first.split('.')[1],'base64url').toString('utf8'));
+  assert.equal(claims.azp,origin);
+  console.log('EVIDENCE genuine application workspace admitted');
+  stage='durable-conversation';
+  const selected=page.getByLabel('Selected film identity'),conversation=page.getByLabel('Canonical conversation');
+  const picker=page.getByRole('combobox',{name:'Your saved movie projects',exact:true});
+  const localSession=page.getByLabel('Creator browser session identity',{exact:true});
+  const firstLocal=await localSession.textContent();
+  await page.getByRole('button',{name:'Create film',exact:true}).click();await selected.waitFor();
+  const film=await selected.textContent();assert.match(film,/^movie-project-/);
+  const send=async message=>{
+   await page.getByRole('button',{name:'Request editing'}).click();
+   await page.getByRole('textbox',{name:'Creator message',exact:true}).fill(message);
+   await page.getByRole('button',{name:'Send to Movie Mentor'}).click();
+   await conversation.getByText(message,{exact:false}).waitFor({timeout:60000});
+   await page.getByRole('button',{name:'Request editing'}).waitFor();
+  };
+  await send('Genuine application opening scene');
+  const original=await db.collection('projects').findOne({_id:film,ownerId:user.id});
+  assert.equal(original.state.conversationMessages.length,2);
+  assert.equal(original.state.sessionHandoff.value.lastCreatorMessage,'Genuine application opening scene');
+  assert.equal(provider.providerRequests.length,5);
+  assert.equal((await entitlements.findOne({principalId:user.id})).consumedUnits,1);
+  await page.getByRole('button',{name:'Find my saved movies',exact:true}).click();
+  await page.waitForFunction(id=>[...document.querySelector('[aria-label="Your saved movie projects"]').options].some(o=>o.value===id),film);
+  assert.deepEqual(await picker.locator('option').evaluateAll(xs=>xs.map(x=>x.value).filter(Boolean)),[film]);
+  stage='actual-document-reload';
+  let documents=0;const nav=r=>{if(r.isNavigationRequest()&&r.frame()===page.mainFrame()&&new URL(r.url()).pathname==='/studio/')documents++};
+  page.on('request',nav);await page.reload();page.off('request',nav);
+  assert.equal(documents,1);assert.equal(await page.evaluate(()=>performance.getEntriesByType('navigation')[0]?.type),'reload');
+  await workspace.waitFor({timeout:60000});await conversation.getByText('Genuine application opening scene',{exact:false}).waitFor({timeout:60000});
+  assert.equal(await selected.textContent(),film);
+  assert.notEqual(await localSession.textContent(),firstLocal);
+  assert.equal(await page.evaluate(()=>window.Clerk.session.id),sessionId);
+  assert.deepEqual(await db.collection('projects').findOne({_id:film}),original);
+  assert.equal(provider.providerRequests.length,5);
+  await send('Genuine application continuation');
+  const continued=await db.collection('projects').findOne({_id:film,ownerId:user.id});
+  assert.equal(continued.state.conversationMessages.length,4);
+  assert.deepEqual(continued.state.conversationMessages.slice(0,2),original.state.conversationMessages);
+  assert.equal(continued.state.sessionHandoff.value.lastCreatorMessage,'Genuine application continuation');
+  assert.equal(await db.collection('studio_conversation_receipts').countDocuments({projectId:film}),2);
+  assert.equal(provider.providerRequests.length,10);
+  assert.equal((await entitlements.findOne({principalId:user.id})).consumedUnits,2);
+  stage='genuine-remote-revocation';
+  const current=await issue();
+  assert.equal((await verifyCredential(input(current))).sessionReference,sessionId);
+  assert.equal((await (await request('/studio/read',current,{projectId:film})).json()).ok,true);
+  const snapshot=async()=>Promise.all((await db.listCollections().toArray()).map(x=>x.name).filter(n=>!n.startsWith('system.')).sort().map(async n=>[n,await db.collection(n).find({}).sort({_id:1}).toArray()]));
+  const before=await snapshot();
+  await sdk.sessions.revokeSession(sessionId);
+  assert.equal((await sdk.sessions.getSession(sessionId)).status,'revoked');
+  assert.equal((await composition.verifyCredential(input(current))).verified,true);
+  assert.equal((await request('/studio/read',current,{projectId:film})).status,401);
+  assert.equal((await request('/studio/native-execution-initiate',current,{projectId:film,creatorMessage:{id:'denied-turn',role:'creator',text:'must not execute'}})).status,401);
+  assert.deepEqual(await snapshot(),before);assert.equal(provider.providerRequests.length,10);
+  stage='revoked-browser-reload';
+  await page.reload();await locked.waitFor({timeout:60000});
+  // Wait for genuine SDK initialization, then ensure the server-denied workspace stays absent.
+  await page.waitForFunction(()=>window.Clerk?.loaded===true,{},{timeout:30000});
+  await page.waitForFunction(()=>!window.Clerk.session||!!document.querySelector('[data-denial-reason]'),{},{timeout:30000});
+  assert.equal(await workspace.count(),0);
+  assert.deepEqual(await snapshot(),before);assert.equal(provider.providerRequests.length,10);
+  assert.equal(await readFile(resolve(root,'index.html'),'utf8'),index);assert.equal(await readFile(resolve(root,'src/main.jsx'),'utf8'),main);
+  console.log('EVIDENCE genuine application durable reload and revoked request denial');
+ }finally{
+  try{
+   if(sessionId&&sessionOwned){
+    const current=await sdk.sessions.getSession(sessionId);
+    if(current.status==='active')await sdk.sessions.revokeSession(sessionId);
+    assert.notEqual((await sdk.sessions.getSession(sessionId)).status,'active');
+   }
+  }finally{
+   if(browser)await browser.close();
+   await stop(vite);await stop(server);
+   if(provider)await new Promise(r=>provider.providerServer.close(r));
+   await mongoose.disconnect();
+  }
+ }
+ console.log('GREEN APPLICATION_STUDIO_GENUINE_CLERK_ACTUAL_ENTRYPOINT_DURABLE_RELOAD_REVOCATION');
+}
+try{await verify()}catch{console.error('HELD genuine application verification at stage: '+stage);process.exitCode=1}

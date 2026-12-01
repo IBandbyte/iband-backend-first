@@ -3,14 +3,14 @@ on:
   workflow_dispatch:
   push:
     branches: [verify/christmas-studio-backend-authority]
-    paths: ['scripts/verify-studio-genuine-clerk-development.mjs', '.github/workflows/verify-studio-genuine-clerk-development.yml']
+    paths: ['scripts/verify-studio-genuine-clerk-development.mjs', 'scripts/verify-studio-genuine-clerk-application.mjs', '.github/workflows/verify-studio-genuine-clerk-development.yml']
 permissions:
   contents: read
 jobs:
   genuine-clerk:
     if: github.ref == 'refs/heads/verify/christmas-studio-backend-authority'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     environment: studio-clerk-development
     steps:
       - uses: actions/checkout@v4
@@ -18,7 +18,9 @@ jobs:
         with:
           node-version: '22'
       - name: Parse verifier before dependency installation
-        run: node --check scripts/verify-studio-genuine-clerk-development.mjs
+        run: |
+          node --check scripts/verify-studio-genuine-clerk-development.mjs
+          node --check scripts/verify-studio-genuine-clerk-application.mjs
       - run: npm install --no-package-lock --ignore-scripts --no-audit --no-fund
       - run: npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright @clerk/testing
       - run: npx playwright install --with-deps chromium
@@ -32,3 +34,36 @@ jobs:
           MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON: ${{ vars.MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON }}
           STUDIO_CLERK_TEST_USER_ID: ${{ secrets.STUDIO_CLERK_TEST_USER_ID }}
         run: node scripts/verify-studio-genuine-clerk-development.mjs
+
+      - name: Start isolated Mongo replica set
+        run: |
+          docker run -d --name studio-mongo -p 127.0.0.1:27017:27017 mongo:7 --replSet rs0 --bind_ip_all
+          for i in $(seq 1 60); do
+            if docker exec studio-mongo mongosh --quiet --eval 'db.adminCommand({ping:1}).ok' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec studio-mongo mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})'
+          for i in $(seq 1 60); do
+            if docker exec studio-mongo mongosh --quiet --eval 'if(!db.hello().isWritablePrimary) quit(1)' >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Pin application frontend
+        run: |
+          git init frontend
+          git -C frontend fetch --depth=1 https://github.com/IBandbyte/Iband-frontend-first.git 902197c1007baebdbeac4f1b0c50abc2e164abe1
+          git -C frontend checkout --detach FETCH_HEAD
+          test "$(git -C frontend rev-parse HEAD)" = 902197c1007baebdbeac4f1b0c50abc2e164abe1
+      - name: Install actual frontend dependencies
+        run: npm install --prefix frontend --no-package-lock --ignore-scripts --no-audit --no-fund
+      - name: Verify genuine Clerk through actual application
+        env:
+          STUDIO_GENUINE_CLERK_TEST: 'true'
+          MOVIE_MENTOR_CLERK_SECRET_KEY: ${{ secrets.MOVIE_MENTOR_CLERK_SECRET_KEY }}
+          MOVIE_MENTOR_CLERK_JWT_KEY: ${{ secrets.MOVIE_MENTOR_CLERK_JWT_KEY }}
+          MOVIE_MENTOR_CLERK_ISSUER: ${{ vars.MOVIE_MENTOR_CLERK_ISSUER }}
+          MOVIE_MENTOR_AUDIENCE: ${{ vars.MOVIE_MENTOR_AUDIENCE }}
+          MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON: ${{ vars.MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON }}
+          STUDIO_CLERK_TEST_USER_ID: ${{ secrets.STUDIO_CLERK_TEST_USER_ID }}
+          MOVIE_MENTOR_ISOLATED_MONGO_URI: mongodb://127.0.0.1:27017/studio_genuine_application?replicaSet=rs0
+        run: node scripts/verify-studio-genuine-clerk-application.mjs
