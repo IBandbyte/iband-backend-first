@@ -3,7 +3,6 @@ on:
   workflow_dispatch:
   push:
     branches: [verify/christmas-studio-backend-authority]
-    paths: ['scripts/verify-studio-genuine-clerk-development.mjs', 'scripts/verify-studio-genuine-clerk-application.mjs', '.github/workflows/verify-studio-genuine-clerk-development.yml']
 permissions:
   contents: read
 jobs:
