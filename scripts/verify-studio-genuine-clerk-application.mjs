@@ -172,6 +172,8 @@ async function verify(){
   try{
   stage='durable-conversation-browser-identity';
   const selected=page.getByLabel('Selected film identity'),conversation=page.getByLabel('Canonical conversation');
+  // The message paragraph includes its role label as part of the rendered text.
+  const creatorMessage=message=>conversation.getByText('creator: '+message,{exact:true});
   const picker=page.getByRole('combobox',{name:'Your saved movie projects',exact:true});
   const localSession=page.getByLabel('Creator browser session identity',{exact:true});
   firstLocal=await localSession.textContent();
@@ -229,8 +231,10 @@ async function verify(){
    stage='durable-conversation-submit';
    await page.getByRole('button',{name:'Send to Movie Mentor'}).click();
    stage='durable-conversation-publication';
-   await conversation.getByText(message,{exact:true}).waitFor({timeout:genuineAI?150000:60000});
-   await page.getByRole('button',{name:'Request editing'}).waitFor();
+   await workspace.getByText('Conversation saved.',{exact:true}).waitFor({timeout:genuineAI?150000:60000});
+   stage='durable-conversation-creator-message';
+   await creatorMessage(message).waitFor();
+   assert.equal(await page.getByRole('textbox',{name:'Creator message',exact:true}).inputValue(),'');
   };
   if(genuineAI){
    await page.getByRole('button',{name:'Use saved brief in conversation',exact:true}).click();
@@ -252,7 +256,7 @@ async function verify(){
   let documents=0;const nav=r=>{if(r.isNavigationRequest()&&r.frame()===page.mainFrame()&&new URL(r.url()).pathname==='/studio/')documents++};
   page.on('request',nav);await page.reload();page.off('request',nav);
   assert.equal(documents,1);assert.equal(await page.evaluate(()=>performance.getEntriesByType('navigation')[0]?.type),'reload');
-  await workspace.waitFor({timeout:60000});await conversation.getByText(opening,{exact:true}).waitFor({timeout:60000});
+  await workspace.waitFor({timeout:60000});await creatorMessage(opening).waitFor({timeout:60000});
   assert.equal(await selected.textContent(),film);
   await page.waitForFunction(t=>document.querySelector('[aria-label="Saved film brief"]')?.textContent===t,briefText);
   if(genuineAI)await page.waitForFunction(t=>document.querySelector('[aria-label="Selected movie title"]')?.textContent===t,title);
@@ -260,6 +264,7 @@ async function verify(){
   assert.equal(await page.evaluate(()=>window.Clerk.session.id),sessionId);
   assert.deepEqual(await db.collection('projects').findOne({_id:film}),original);
   assert.equal(await providerCallCount(),openingCalls);
+  console.log('EVIDENCE genuine application resumed the same film after document reload');
   let committedTurns=1;
   if(genuineAI){
    const decision="Let's set the climax at dawn.";
@@ -313,6 +318,7 @@ async function verify(){
   }else{
    assert.equal(settledCalls,10);
   }
+  console.log('EVIDENCE genuine application continuation committed');
   stage='genuine-remote-revocation';
   const current=await issue();
   assert.equal((await verifyCredential(input(current))).sessionReference,sessionId);
@@ -374,7 +380,7 @@ async function verify(){
      clicks:Number(document.documentElement.dataset.studioCreateClicks||0),
      signedIn:!!window.Clerk?.session,
      createDisabled:[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Create film')?.disabled??null,
-     status:[...document.querySelectorAll('[role="status"]')].map(x=>x.textContent).filter(t=>['Recovering server authority','Create a film to begin.','Server authority verified','Recovery unavailable. No local editing authority granted.','Server outcome unverified. Recover the film before editing again.'].includes(t)),
+     status:[...document.querySelectorAll('[role="status"]')].map(x=>x.textContent).filter(t=>['Recovering server authority','Create a film to begin.','Server authority verified','Recovery unavailable. No local editing authority granted.','Server outcome unverified. Recover the film before editing again.','Saving conversation…','Conversation saved.','Conversation save could not be confirmed. Your draft is still here. Recover the film before trying again.'].includes(t)),
      sessionIdentity:document.querySelector('[aria-label="Creator browser session identity"]')?.textContent||null
     }));
     const currentCredential=await page.evaluate(async()=>{try{return await window.Clerk?.session?.getToken()}catch{return null}});
