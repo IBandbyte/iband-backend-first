@@ -2,12 +2,12 @@ name: Genuine Clerk Development Session Verification
 on:
   workflow_dispatch:
   push:
-    branches: [verify/christmas-studio-backend-authority]
+    branches: [verify/christmas-studio-backend-authority, verify/studio-atomic-creator-decisions]
 permissions:
   contents: read
 jobs:
   genuine-clerk:
-    if: github.ref == 'refs/heads/verify/christmas-studio-backend-authority'
+    if: github.ref == 'refs/heads/verify/christmas-studio-backend-authority' || github.ref == 'refs/heads/verify/studio-atomic-creator-decisions'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: studio-clerk-development
@@ -50,9 +50,9 @@ jobs:
       - name: Pin application frontend
         run: |
           git init frontend
-          git -C frontend fetch --depth=1 https://github.com/IBandbyte/Iband-frontend-first.git 3bc0acba0367298c43406d78fd65858edc99f31d
+          git -C frontend fetch --depth=1 https://github.com/IBandbyte/Iband-frontend-first.git a4cb4de2c1188f232f7d91ce239887aca5d835f7
           git -C frontend checkout --detach FETCH_HEAD
-          test "$(git -C frontend rev-parse HEAD)" = 3bc0acba0367298c43406d78fd65858edc99f31d
+          test "$(git -C frontend rev-parse HEAD)" = a4cb4de2c1188f232f7d91ce239887aca5d835f7
       - name: Install actual frontend dependencies
         run: npm install --prefix frontend --no-package-lock --ignore-scripts --no-audit --no-fund
       - name: Verify genuine Clerk through actual application

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
-export async function startIsolatedProvider(){
+export async function startIsolatedProvider({observeInput}={}){
    process.env.IBAND_AI_PROVIDER='openai';
    process.env.IBAND_AI_MODEL='gpt-isolated';
    process.env.IBAND_AI_API_KEY='isolated-only';
@@ -23,6 +23,10 @@ export async function startIsolatedProvider(){
    return;
   }
   providerRequests.at(-1).schemaName=requestBody?.text?.format?.name||null;
+  if(observeInput&&typeof requestBody?.input==='string'){
+   observeInput(providerRequests.at(-1).schemaName,JSON.parse(requestBody.input));
+  }
+
   if(providerHold&&(!providerHold.schemaName||providerHold.schemaName===requestBody?.text?.format?.name)){
    const hold=providerHold;providerHold=null;
    hold.arrived({path:req.url,method:req.method,schemaName:requestBody?.text?.format?.name,idempotencyKey:req.headers["idempotency-key"]||null});

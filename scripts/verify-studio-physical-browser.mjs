@@ -61,7 +61,10 @@ try{
   res.end(JSON.stringify({object:'session',id,user_id:remoteMode==='foreign'?'wrong-owner':owner,status:remoteMode==='revoked'?'revoked':'active',expire_at:remoteMode==='expired'?stamp-1000:stamp+600000,abandon_at:stamp+600000,last_active_at:stamp,created_at:stamp-1000,updated_at:stamp,client_id:'client-fixture'}));
  });
  await new Promise(r=>clerkFixture.listen(0,'127.0.0.1',r));
- provider=await startIsolatedProvider();
+ const synthesisInputs=[];
+ provider=await startIsolatedProvider({observeInput:(schema,input)=>{
+  if(schema==='movie_mentor_synthesis')synthesisInputs.push(input);
+ }});
  const authority=await createMovieMentorStudioAuthority({env});
  const closed=await launchServer({MOVIE_MENTOR_CANONICAL_STUDIO_ENABLED:'false'});
  try{assert.match(closed.getOutput(),/\[mount:closed\] \/studio/);const denied=await fetch('http://127.0.0.1:'+closed.port+'/studio/selection-vault-create',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:'{}'});assert.equal(denied.status,503);}finally{await stopChild(closed.child);}
@@ -101,7 +104,7 @@ export function ClerkProvider({children,publishableKey}){
  const [signed,setSigned]=useState(false),[generation,setGeneration]=useState(0);
  const pending=useRef([]),released=useRef(false),currentToken=useRef(${JSON.stringify(token)});
  const getToken=useMemo(()=>()=>released.current?Promise.resolve(currentToken.current):new Promise(resolve=>pending.current.push(resolve)),[generation]);
- const value=useMemo(()=>({isLoaded:true,isSignedIn:signed,getToken}),[signed,getToken]);
+ const value=useMemo(()=>({isLoaded:true,isSignedIn:signed,sessionId:signed?"browser-session":null,userId:signed?"browser-owner":null,getToken}),[signed,getToken]);
  const [effects,setEffects]=useState(0);
  useEffect(()=>{setEffects(n=>n+1);return ()=>{}},[]);
  return <Context.Provider value={value}><div aria-label="Controlled Clerk fixture"><output aria-label="StrictMode effect count">{effects}</output><button onClick={()=>{released.current=false;setGeneration(n=>n+1);setSigned(true)}}>Authenticate test session</button><button onClick={()=>setSigned(false)}>Sign out test session</button><button onClick={()=>{released.current=true;const batch=pending.current.splice(0);for(const release of batch)release(currentToken.current);}}>Release test credential</button><button onClick={()=>{currentToken.current=${JSON.stringify(renewedToken)};}}>Rotate test session</button><output aria-label="Pending test token count">{/* count polled by test through a DOM event below */}</output></div>{children}</Context.Provider>;
@@ -113,6 +116,7 @@ export function ClerkProvider({children,publishableKey}){
  assert.equal(ready,true,'Vite did not start');
  browser=await chromium.launch({headless:true});
  const page=await browser.newPage();
+ page.setDefaultTimeout(30000);
  page.on('pageerror',e=>console.log('BROWSER ERROR',e.message));
  await page.goto(url);
  assert.equal(new URL(page.url()).pathname,'/studio/');
@@ -132,8 +136,16 @@ export function ClerkProvider({children,publishableKey}){
  await workspace.waitFor();
  const selected=page.getByLabel('Selected film identity');
  const conversation=page.getByLabel('Canonical conversation');
- const create=async()=>{await page.getByRole('button',{name:'Create film',exact:true}).click();await selected.waitFor();return selected.textContent()};
- const send=async text=>{await page.getByRole('button',{name:'Request editing'}).click();await page.getByRole('textbox',{name:'Creator message',exact:true}).fill(text);await page.getByRole('button',{name:'Send to Movie Mentor'}).click();await conversation.getByText(text,{exact:false}).waitFor();await page.getByRole('button',{name:'Request editing'}).waitFor();await page.getByRole('textbox',{name:'Creator message',exact:true}).locator('xpath=self::textarea[@disabled]').waitFor({state:'visible'})};
+ const create=async()=>{
+  const previous=await selected.count()?await selected.textContent():null;
+  await page.getByRole('button',{name:'Create film',exact:true}).click();
+  await page.waitForFunction(prior=>{
+   const current=document.querySelector('[aria-label="Selected film identity"]')?.textContent;
+   return Boolean(current&&current!==prior);
+  },previous);
+  return selected.textContent();
+ };
+ const send=async text=>{await page.getByRole('textbox',{name:'Creator message',exact:true}).fill(text);await page.getByRole('button',{name:'Send to Movie Mentor'}).click();await conversation.getByText(text,{exact:false}).waitFor();await page.getByRole('button',{name:'Request editing'}).waitFor();assert.equal(await page.getByRole('textbox',{name:'Creator message',exact:true}).inputValue(),'')};
  const sessionIdentity=page.getByLabel('Creator browser session identity',{exact:true});
  const firstSession=await sessionIdentity.textContent();
  assert.match(firstSession,/^[0-9a-f-]{36}$/i);
@@ -164,7 +176,6 @@ export function ClerkProvider({children,publishableKey}){
  await page.getByRole('button',{name:'Send to Movie Mentor'}).click();
  await conversation.getByText('Film A opening scene',{exact:false}).waitFor();
  await page.getByRole('button',{name:'Request editing'}).waitFor();
- await page.getByRole('textbox',{name:'Creator message',exact:true}).locator('xpath=self::textarea[@disabled]').waitFor({state:'visible'});
 
 
  assert.equal(provider.providerRequests.length,5);assert.equal((await entitlements.findOne({principalId:'browser-owner'})).consumedUnits,1);
@@ -193,7 +204,7 @@ export function ClerkProvider({children,publishableKey}){
  assert.equal(await selected.textContent(),filmA);
  assert.deepEqual(await db.collection('projects').findOne({_id:filmA}),original);
  const filmB=await create();
- assert.equal(await page.getByLabel('Saved film brief').textContent(),'');
+ await page.waitForFunction(()=>document.querySelector('[aria-label="Saved film brief"]')?.textContent==='');
  const originalB=await db.collection('projects').findOne({_id:filmB});
  await saveTitle('The Last Horizon');
  assert.equal(await selected.textContent(),filmB);
@@ -281,14 +292,74 @@ export function ClerkProvider({children,publishableKey}){
  const beforeRotation=await db.collection('projects').findOne({_id:filmA});
  const priorSession=await sessionIdentity.textContent();
  await page.getByRole('button',{name:'Rotate test session',exact:true}).click();
+ const discovery = page.waitForResponse(response =>
+  response.url() === base + '/studio/owned-films' && response.request().method() === 'POST');
  await page.getByRole('button',{name:'Find my saved movies',exact:true}).click();
- await page.waitForFunction(previous=>{const id=document.querySelector('[aria-label="Creator browser session identity"]')?.textContent;return Boolean(id&&id!==previous)},priorSession);
+ const renewedDiscovery = await discovery;
+ assert.equal(await renewedDiscovery.request().headerValue('authorization'), 'Bearer ' + renewedToken);
+ assert.equal(renewedDiscovery.status(), 200);
+ assert.equal((await renewedDiscovery.json()).ok, true);
+ assert.equal(await sessionIdentity.textContent(), priorSession);
  await conversation.getByText('Film A continuation',{exact:false}).waitFor();
  assert.equal(await selected.textContent(),filmA);
  assert.deepEqual(await db.collection('projects').findOne({_id:filmA}),beforeRotation);
  assert.equal(provider.providerRequests.length,10);
  assert.equal((await entitlements.findOne({principalId:'browser-owner'})).consumedUnits,2);
- console.log('GREEN APPLICATION_STUDIO_BROWSER_RENEWED_CREDENTIAL_RECOMPOSITION_NO_REPLAY');
+ console.log('GREEN APPLICATION_STUDIO_BROWSER_SAME_SESSION_RENEWED_CREDENTIAL_NO_REPLAY');
+ const saveDevelopment = async action => {
+  const saved = page.waitForResponse(response =>
+   response.url() === base + '/studio/film-development' && response.request().method() === 'POST');
+  const [response] = await Promise.all([saved, action()]);
+  assert.equal((await response.json()).ok, true);
+  await page.getByText('Film development saved.',{exact:true}).waitFor();
+ };
+ const topics=page.getByRole('region',{name:'Film development',exact:true});
+ const message=page.getByRole('textbox',{name:'Creator message',exact:true});
+ for(const [label,expected] of [
+  ['Story',/premise, theme, and stakes/],['Characters',/character goals/],['Plot',/turning points/],
+  ['Scene organisation',/Suggest an order/],['Script',/screenplay draft/],['Review and next step',/creative decisions/]
+ ]){
+  await topics.getByRole('button',{name:label,exact:true}).click();
+  assert.match(await message.inputValue(),expected);
+  await message.fill('');
+ }
+ for(const text of ['Station platform at midnight','A locked service door']){
+  await page.getByRole('textbox',{name:'New scene',exact:true}).fill(text);
+  await saveDevelopment(()=>page.getByRole('button',{name:'Create scene',exact:true}).click());
+ }
+ await saveDevelopment(()=>page.getByRole('button',{name:'Move scene 2 up',exact:true}).click());
+ const script = 'INT. STATION - NIGHT';
+ await page.getByRole('textbox',{name:'Screenplay draft',exact:true}).fill(script);
+ await saveDevelopment(()=>page.getByRole('button',{name:'Save script',exact:true}).click());
+ for(const text of ['Keep the station closed','Set the film in summer']){
+  await page.getByRole('textbox',{name:'Decision to approve',exact:true}).fill(text);
+  await saveDevelopment(()=>page.getByRole('button',{name:'Approve and save',exact:true}).click());
+ }
+ await saveDevelopment(()=>page.getByRole('listitem').filter({hasText:'Set the film in summer'})
+  .getByRole('button',{name:'Withdraw approval',exact:true}).click());
+ await saveDevelopment(()=>page.getByRole('region',{name:'Film development progression',exact:true}).getByRole('combobox').selectOption('Script'));
+ const developed = await db.collection('projects').findOne({_id:filmA,ownerId:'browser-owner'});
+ assert.deepEqual(developed.state.scenes.map(scene=>scene.text),['A locked service door','Station platform at midnight']);
+ assert.equal(developed.state.development.script,script);
+ assert.equal(developed.state.development.stage,'Script');
+ assert.deepEqual(developed.state.development.approvals.map(({text,withdrawn})=>[text,Boolean(withdrawn)]),
+  [['Keep the station closed',false],['Set the film in summer',true]]);
+ await page.getByRole('button',{name:'Sign out test session'}).click();
+ await locked.waitFor();
+ await page.goto(origin + '/');
+ await page.goto(url);
+ await page.getByRole('button',{name:'Authenticate test session'}).click();
+ await page.getByRole('button',{name:'Release test credential'}).click();
+ await conversation.getByText('Film A continuation',{exact:false}).waitFor();
+ assert.equal(await selected.textContent(),filmA);
+ assert.equal(await page.getByRole('textbox',{name:'Scene 1',exact:true}).inputValue(),'A locked service door');
+ assert.equal(await page.getByRole('textbox',{name:'Scene 2',exact:true}).inputValue(),'Station platform at midnight');
+ assert.equal(await page.getByRole('textbox',{name:'Screenplay draft',exact:true}).inputValue(),script);
+ assert.equal(await page.getByRole('region',{name:'Film development progression',exact:true}).getByRole('combobox').inputValue(),'Script');
+ await page.getByText('Set the film in summer (Withdrawn)',{exact:true}).waitFor();
+ assert.deepEqual(await db.collection('projects').findOne({_id:filmA}),developed);
+ console.log('GREEN APPLICATION_STUDIO_FILM_DEVELOPMENT_SAVE_LEAVE_AND_RESUME');
+
  const beforeRename=await db.collection('projects').findOne({_id:filmA});
  await saveTitle('Midnight Door Revised');
  assert.equal(await selected.textContent(),filmA);
@@ -309,7 +380,7 @@ export function ClerkProvider({children,publishableKey}){
  assert.equal(continued.state.sessionHandoff.creatorTurnId,continued.state.conversationMessages[2].id);
  assert.equal(continued.state.sessionHandoff.value.lastCreatorMessage,'Film A continuation');
  assert.equal(continued.state.sessionHandoff.value.lastMentorResponse,continued.state.conversationMessages[3].text);
- assert.equal(continued.state.sessionHandoff.revision,continued.revision);
+ assert.equal(continued.state.sessionHandoff.revision,beforeRotation.revision);
  assert.equal((await db.collection('projects').findOne({_id:filmB})).state.sessionHandoff,undefined);
  console.log('GREEN APPLICATION_STUDIO_MIGRATED_CONTINUITY_DURABLE_HANDOFF_AND_FILM_ISOLATION');
  console.log('GREEN APPLICATION_STUDIO_BROWSER_VERIFIED_HANDOFF_FRESH_SESSION_AND_SIGNOUT');
@@ -370,9 +441,26 @@ export function ClerkProvider({children,publishableKey}){
  console.log('EVIDENCE request scoped remote proof one lookup per request fresh revocation and rate limit denial');
  assert.ok(remoteReads>=readsBefore+6);
  console.log('GREEN APPLICATION_STUDIO_ACTUAL_SERVER_REMOTE_REQUIRED_REVOCATION_OUTAGE_NO_MUTATION');
+ await page.getByRole('button',{name:'Authenticate test session'}).click();
+ await page.getByRole('button',{name:'Release test credential'}).click();
+ await conversation.getByText('Film A continuation',{exact:false}).waitFor();
+ await send('Continue the screenplay from my saved film.');
+ const savedFilm=synthesisInputs.at(-1)?.savedFilm;
+ assert.equal(savedFilm?.projectId,filmA);
+ assert.equal(savedFilm.title,'Midnight Door Revised');
+ assert.equal(savedFilm.brief,briefText);
+ assert.deepEqual(savedFilm.scenes,developed.state.scenes);
+ assert.equal(savedFilm.scriptExcerpt,script);
+ assert.equal(savedFilm.stage,'Script');
+ assert.deepEqual(savedFilm.approvals,developed.state.development.approvals.filter(approval=>!approval.withdrawn));
+ assert.ok(savedFilm.recentConversation.some(({role,text})=>role==='creator'&&text==='Film A continuation'));
+ assert.equal(await db.collection('studio_conversation_receipts').countDocuments({projectId:filmA}),3);
+ assert.equal((await entitlements.findOne({principalId:'browser-owner'})).consumedUnits,3);
+ console.log('GREEN APPLICATION_STUDIO_RESUMED_PROVIDER_RECEIVES_VERIFIED_FILM_CONTEXT');
+
 }finally{
  if(browser)await browser.close();
- if(vite){vite.kill('SIGTERM');await new Promise(r=>vite.once('exit',r))}
+ if(vite)await stopChild(vite);
  if(server)await stopChild(server);
  if(provider)await new Promise(r=>provider.providerServer.close(r));
  if(clerkFixture){clerkFixture.closeAllConnections();await new Promise(r=>clerkFixture.close(r));}

@@ -180,8 +180,6 @@ async function verify(){
   assert.equal(await page.getByLabel('Saved film brief').textContent(),briefText);
   assert.equal(provider.providerRequests.length,0);
   const send=async message=>{
-   stage='durable-conversation-edit-admission';
-   await page.getByRole('button',{name:'Request editing'}).click();
    stage='durable-conversation-editor-ready';
    await page.getByRole('textbox',{name:'Creator message',exact:true}).fill(message);
    stage='durable-conversation-submit';
@@ -189,7 +187,6 @@ async function verify(){
    stage='durable-conversation-publication';
    await conversation.getByText(message,{exact:false}).waitFor({timeout:60000});
    await page.getByRole('button',{name:'Request editing'}).waitFor();
-   await page.getByRole('textbox',{name:'Creator message',exact:true}).locator('xpath=self::textarea[@disabled]').waitFor({state:'visible'});
   };
   await send('Genuine application opening scene');
   stage='durable-conversation-mongo-readback';
