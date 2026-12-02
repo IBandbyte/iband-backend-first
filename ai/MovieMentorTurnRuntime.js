@@ -796,6 +796,7 @@ async function runMovieMentorTurn(input = {}, deps = {}) {
     verifyTurnContext: deps.verifyTurnContext,
     resolveContinuationReferences: deps.resolveContinuationReferences,
     commitCreatorDecision: deps.commitCreatorDecision,
+    savedFilmContext: deps.savedFilmContext,
     readAuthoritativeTurnSource: deps.readAuthoritativeTurnSource,
     applyMovieMentorCreatorStateTransition: deps.applyMovieMentorCreatorStateTransition,
     writeAuthoritativeCreatorState: deps.writeAuthoritativeCreatorState,

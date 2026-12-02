@@ -1,3 +1,5 @@
+import {createStudioFilmDevelopment, readPublishedStudioFilm} from './StudioFilmDevelopment.mjs';
+import {readAuthoritativeTurnSource} from '../MovieMentorCreatorStateStore.js';
 import mongoose from 'mongoose';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {bindClerkSessionVerification} from './MovieMentorClerkSessionAuthority.mjs';
@@ -101,7 +103,8 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
    inferenceExecutionAuthority:execution.authority,
    inferenceSettlementAuthority:accounting.authority,
    atomicCreatorStateReadiness:async()=>atomicAccept,
-   requireAtomicCreatorStateOperation:true
+   requireAtomicCreatorStateOperation:true,
+   readSavedFilmContext: req => req.res.locals.savedStudioFilm
   });
   router.post('/native-execution-initiate',async(req,res,next)=>{
    try{
@@ -109,6 +112,7 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
     const body=req.body||{};
     const bound=await publication.bind({...body,token});
     if(!bound.ok)return res.status(403).json({ok:false});
+    res.locals.savedStudioFilm=bound.savedFilm;
     req.body={projectId:bound.projectId,creatorTurnId:bound.creatorTurnId,message:body.creatorMessage.text,options:{}};
     const reply=res.json.bind(res);
     res.json=value=>reply(value?.success===true&&value.status==='mentor-response-ready'&&typeof value.text==='string'?{...value,ok:true,projectId:bound.projectId,creatorTurnId:bound.creatorTurnId,requestDigest:bound.requestDigest,mentorMessage:{id:'mentor-'+bound.creatorTurnId,role:'mentor',text:value.text,metadata:{backendMetadata:{creatorTurnId:bound.creatorTurnId}}}}:value);
@@ -241,6 +245,7 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
     return {ok:true,projectId,brief:normalized,revision};
    },{readConcern:{level:'snapshot'},writeConcern:{w:'majority'}})}finally{await session.endSession()}
   });
+  post('/film-development',createStudioFilmDevelopment({client,gate,projects,vault,ownershipAuthority}));
   post('/selection-read',selection.read);
   post('/selection-change',selection.select);
   post('/native-film-register',registration.register);
@@ -254,12 +259,28 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
    if(!ownerId||typeof projectId!=='string')return {ok:false};
    const proof=await ownershipAuthority.authorizeProject({principal:{authenticated:true,principalId:ownerId},projectId});
    if(proof?.authorized!==true)return {ok:false};
-   const p=await projects.findOne({_id:projectId,ownerId}),c=await provenance.states.findOne({projectId,ownerId,revoked:false});
-   const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
-   if(!p||!c||p.revision!==c.revision||hash(p.state)!==hash(c.state.content))return {ok:false};
-   const records=await provenance.ledger.find({projectId,ownerId,ownershipRevision:c.ownershipRevision}).sort({revision:1}).toArray(),outbox=c.state.durablePublicationOutbox;
-   if(!Array.isArray(outbox)||!records.length||records.length!==outbox.length||records.some((r,i)=>hash(r.entry)!==hash(outbox[i]))||records.at(-1).stateDigest!==hash(c.state)||records.at(-1).fullOutboxDigest!==hash(outbox))return {ok:false};
-   return {ok:true,projectId,revision:p.revision,state:p.state};
+   const p=await projects.findOne({_id:projectId,ownerId});
+   const c=await provenance.states.findOne({projectId,ownerId,ownershipRevision:proof.ownershipRevision,revoked:false});
+   if(!await readPublishedStudioFilm({gate,project:p,canonical:c}))return {ok:false};
+   const handoff=p.state.sessionHandoff;
+   if(handoff&&handoff.revision!==p.revision){
+    const receipt=await db.collection('studio_conversation_receipts').findOne({
+     projectId,ownerId,operationId:handoff.operationId,creatorTurnId:handoff.creatorTurnId,revision:handoff.revision
+    });
+    if(!receipt)return {ok:false};
+   }
+   return {ok:true,projectId,revision:p.revision,state:p.state,...(handoff?{handoffRevision:handoff.revision}:{})};
+  });
+  post('/creator-decisions',async({token,projectId})=>{
+   const ownerId=await authenticateOwner(token);
+   if(!ownerId||typeof projectId!=='string')return {ok:false};
+   const proof=await ownershipAuthority.authorizeProject({principal:{authenticated:true,principalId:ownerId},projectId});
+   if(proof?.authorized!==true)return {ok:false};
+   const creatorState=await readAuthoritativeTurnSource({projectId});
+   const creatorDecisions=(creatorState.creatorConfirmedContext||[]).filter(item=>
+    item.current===true&&item.authority==='creator'&&typeof item.decisionId==='string'
+   ).map(({decisionId,evidence,value})=>({id:decisionId,evidence,value}));
+   return {ok:true,projectId,creatorDecisions};
   });
   return Object.freeze({router,strict});
  }

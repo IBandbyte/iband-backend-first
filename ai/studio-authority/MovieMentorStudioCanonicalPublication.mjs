@@ -1,3 +1,4 @@
+import {readPublishedStudioFilm, verifyStudioPublication} from './StudioFilmDevelopment.mjs';
 import {createHash} from 'node:crypto';
 import {buildRequestDigest} from '../MovieMentorTurnRuntime.js';
 import {createPhysicalProvenanceFencedSceneSettlement} from './isolated-physical-provenance-fenced-scene-settlement.mjs';
@@ -23,7 +24,16 @@ export async function createStudioCanonicalPublication({client,db,gate,projects,
    const writer=await gate.admissions.findOne({projectId,ownerId:subject,fence,status:'admitted',revision:expectedRevision},{session});
    if(!vault||!writer||operationId!==writer.operationId+':'+creatorTurnId||ownership.ownershipRevision!==writer.ownershipRevision)return deny();
    const state=await gate.states.findOne({projectId,ownerId:subject,revoked:false,revision:expectedRevision,ownershipRevision:writer.ownershipRevision,activeWriterFence:fence,activeAdoptionGrant:writer.grantId,strictCanonicalConversation:true},{session});
-   if(!state)return deny();
+   const project=await projects.findOne({_id:projectId,ownerId:subject},{session});
+   if(!await verifyStudioPublication({gate,canonical:vault,session})||!await readPublishedStudioFilm({gate,project,canonical:state,session}))return deny();
+   const {scenes,development={}}=project.state;
+   const film=vault.state.content.projects?.find(item=>item.id===projectId&&item.ownerId===subject);
+   if(!film)return deny();
+   const savedFilm={projectId,revision:project.revision,title:film.title??null,brief:film.brief?.prompt??null,
+    scenes:scenes.map(scene=>({id:scene.id,text:scene.text.slice(0,400)})),scriptExcerpt:(development.script??'').slice(0,12000),
+    stage:development.stage??'Story',approvals:(development.approvals??[]).filter(item=>!item.withdrawn)
+     .slice(-25).map(item=>({id:item.id,text:item.text.slice(0,400)})),
+    recentConversation:(project.state.conversationMessages??[]).slice(-6).map(({role,text})=>({role,text:text.slice(0,1000)}))};
    const identity={ownerId:subject,projectId,creatorTurnId};
    const binding={...identity,selectionVaultId,operationId,expectedRevision,fence,requestDigest:digest,creatorText:creatorMessage.text};
    const prior=await bindings.findOne(identity,{session});
@@ -32,7 +42,7 @@ export async function createStudioCanonicalPublication({client,db,gate,projects,
    const writerLock=await gate.states.updateOne({_id:state._id,revision:expectedRevision,activeWriterFence:fence,revoked:false},{$inc:{nativeExecutionInitiationFence:1},$set:{nativeExecutionBoundWriterFence:fence}},{session});
    if(lock.modifiedCount!==1||writerLock.modifiedCount!==1)throw Error('native-initiation-race');
    if(!prior)await bindings.insertOne(binding,{session});
-   return {ok:true,projectId,creatorTurnId,requestDigest:digest,replayed:!!prior};
+   return {ok:true,projectId,creatorTurnId,requestDigest:digest,replayed:!!prior,savedFilm};
   },{readConcern:{level:'snapshot'},writeConcern:{w:'majority'}})}catch{return deny()}finally{await session.endSession()}
  }
  // Only the server-owned execution and accounting compositions may supply these capabilities.
