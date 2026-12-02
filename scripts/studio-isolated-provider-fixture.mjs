@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
-export async function startIsolatedProvider({observeInput}={}){
+export async function startIsolatedProvider({observeInput,understandCreatorMessage}={}){
    process.env.IBAND_AI_PROVIDER='openai';
    process.env.IBAND_AI_MODEL='gpt-isolated';
    process.env.IBAND_AI_API_KEY='isolated-only';
@@ -16,16 +16,17 @@ export async function startIsolatedProvider({observeInput}={}){
  const providerServer=http.createServer(async(req,res)=>{
   let body="";for await(const chunk of req)body+=chunk;
   providerRequests.push({path:req.url,method:req.method,idempotencyKey:req.headers["idempotency-key"]||null});
-  let requestBody;
-  try{requestBody=JSON.parse(body);}catch{
+  let requestBody,input;
+  try{
+   requestBody=JSON.parse(body);
+   if((observeInput||understandCreatorMessage)&&typeof requestBody?.input==='string')input=JSON.parse(requestBody.input);
+  }catch{
    res.writeHead(400,{"content-type":"application/json"});
    res.end(JSON.stringify({error:{message:"Invalid isolated provider JSON"}}));
    return;
   }
   providerRequests.at(-1).schemaName=requestBody?.text?.format?.name||null;
-  if(observeInput&&typeof requestBody?.input==='string'){
-   observeInput(providerRequests.at(-1).schemaName,JSON.parse(requestBody.input));
-  }
+  observeInput?.(providerRequests.at(-1).schemaName,input);
 
   if(providerHold&&(!providerHold.schemaName||providerHold.schemaName===requestBody?.text?.format?.name)){
    const hold=providerHold;providerHold=null;
@@ -42,7 +43,7 @@ export async function startIsolatedProvider({observeInput}={}){
   }));
   if(requestBody?.text?.format?.name==="movie_journey_intelligence"){
    const semantic={
-    understoodContext:[{key:"creator.intent",value:"isolated positive creator turn",evidence:"isolated positive creator turn",confidenceSource:"creator-explicit"}],
+    understoodContext:understandCreatorMessage?.(input?.creatorMessage) ?? [{key:"creator.intent",value:"isolated positive creator turn",evidence:"isolated positive creator turn",confidenceSource:"creator-explicit"}],
     provisionalContext:[],unresolvedContext:[],clarificationNeeded:[],readyToAdvance:true,
     recommendedStageId:null,recommendedTaskId:null,nextAction:null,resumeNote:null
    };

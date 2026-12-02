@@ -42,7 +42,7 @@ try{
  await db.collection('movie_mentor_result_candidate').createIndex({candidateReference:1},{unique:true});
  for(const key of [{resultReference:1},{candidateReference:1},{executionId:1},{principalId:1,projectId:1,creatorTurnId:1},{reservationId:1}])await db.collection('movie_mentor_canonical_result').createIndex(key,{unique:true});
  const entitlements=db.collection('movie_mentor_inference_entitlement');
- await entitlements.insertOne({domain:'iband.movie-mentor.inference-spend',schema:1,principalId:'browser-owner',status:'active',remainingUnits:3,reservedUnits:0,consumedUnits:0,entitlementRevision:1});
+ await entitlements.insertOne({domain:'iband.movie-mentor.inference-spend',schema:1,principalId:'browser-owner',status:'active',remainingUnits:4,reservedUnits:0,consumedUnits:0,entitlementRevision:1});
  clerkFixture=createServer((req,res)=>{
   remoteReads++;
   const id=req.url.split('/').at(-1);
@@ -62,9 +62,15 @@ try{
  });
  await new Promise(r=>clerkFixture.listen(0,'127.0.0.1',r));
  const synthesisInputs=[];
- provider=await startIsolatedProvider({observeInput:(schema,input)=>{
-  if(schema==='movie_mentor_synthesis')synthesisInputs.push(input);
- }});
+ const decisionText="Let's set the climax at dawn.";
+ provider=await startIsolatedProvider({
+  observeInput:(schema,input)=>{
+   if(schema==='movie_mentor_synthesis')synthesisInputs.push(input);
+  },
+  understandCreatorMessage:message=>message===decisionText
+   ? [{key:'climax.time',value:'dawn',evidence:decisionText,confidenceSource:'creator-explicit'}]
+   : undefined
+ });
  const authority=await createMovieMentorStudioAuthority({env});
  const closed=await launchServer({MOVIE_MENTOR_CANONICAL_STUDIO_ENABLED:'false'});
  try{assert.match(closed.getOutput(),/\[mount:closed\] \/studio/);const denied=await fetch('http://127.0.0.1:'+closed.port+'/studio/selection-vault-create',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:'{}'});assert.equal(denied.status,503);}finally{await stopChild(closed.child);}
@@ -444,6 +450,9 @@ export function ClerkProvider({children,publishableKey}){
  await page.getByRole('button',{name:'Authenticate test session'}).click();
  await page.getByRole('button',{name:'Release test credential'}).click();
  await conversation.getByText('Film A continuation',{exact:false}).waitFor();
+ await send(decisionText);
+ const decisions=page.getByRole('region',{name:'Saved creator decisions',exact:true});
+ await decisions.getByText(decisionText,{exact:true}).waitFor();
  await send('Continue the screenplay from my saved film.');
  const savedFilm=synthesisInputs.at(-1)?.savedFilm;
  assert.equal(savedFilm?.projectId,filmA);
@@ -454,8 +463,9 @@ export function ClerkProvider({children,publishableKey}){
  assert.equal(savedFilm.stage,'Script');
  assert.deepEqual(savedFilm.approvals,developed.state.development.approvals.filter(approval=>!approval.withdrawn));
  assert.ok(savedFilm.recentConversation.some(({role,text})=>role==='creator'&&text==='Film A continuation'));
- assert.equal(await db.collection('studio_conversation_receipts').countDocuments({projectId:filmA}),3);
- assert.equal((await entitlements.findOne({principalId:'browser-owner'})).consumedUnits,3);
+ assert.ok(synthesisInputs.at(-1).creatorConfirmedContext.some(item=>item.value==='dawn'&&item.evidence===decisionText));
+ assert.equal(await db.collection('studio_conversation_receipts').countDocuments({projectId:filmA}),4);
+ assert.equal((await entitlements.findOne({principalId:'browser-owner'})).consumedUnits,4);
  console.log('GREEN APPLICATION_STUDIO_RESUMED_PROVIDER_RECEIVES_VERIFIED_FILM_CONTEXT');
 
 }finally{
