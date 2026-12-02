@@ -42,6 +42,10 @@ async function verify(){
  if(issuer.protocol!=='https:'||!issuer.hostname.endsWith('.clerk.accounts.dev'))throw Error('development-issuer-required');
  const composition=createMovieMentorProductionAuthenticationComposition({env});
  if(!composition.ready||!isMovieMentorProductionAuthenticationOwnerProof(composition,composition.getStatus()))throw Error('pinned-authentication-unready');
+ const genuineAI=env.STUDIO_AI_PROVIDER_TEST==='true';
+ const openAIURL='https://api.openai.com/v1/responses';
+ if(genuineAI && (env.IBAND_AI_PROVIDER!=='openai'||env.IBAND_AI_BASE_URL!==openAIURL||
+    !env.IBAND_AI_API_KEY?.trim()||!env.IBAND_AI_MODEL?.trim()))throw Error('development-openai-required');
  const sdk=createClerkClient({secretKey:key});
  const verifyCredential=bindClerkSessionVerification(composition.verifyCredential,createConfiguredClerkSessionAuthority(env));
  stage='designated-test-user';
@@ -58,6 +62,7 @@ async function verify(){
  const publishableKey='pk_test_'+Buffer.from(issuer.hostname+String.fromCharCode(36)).toString('base64');
  const root=resolve('frontend');
  let provider,server,vite,browser,sessionId,sessionOwned=false;
+ let providerCallCount;
  try{
   stage='isolated-database';
   await mongoose.connect(uri);
@@ -71,10 +76,19 @@ async function verify(){
   const entitlements=db.collection('movie_mentor_inference_entitlement');
   await entitlements.insertOne({domain:'iband.movie-mentor.inference-spend',schema:1,principalId:user.id,status:'active',remainingUnits:3,reservedUnits:0,consumedUnits:0,entitlementRevision:1});
   stage='actual-backend-startup';
-  provider=await startIsolatedProvider();
+  if(genuineAI){
+   const effects=db.collection('movie_mentor_provider_effect_reality');
+   providerCallCount=()=>effects.countDocuments();
+  }else{
+   provider=await startIsolatedProvider();
+   providerCallCount=async()=>provider.providerRequests.length;
+  }
+  const aiEnv=genuineAI
+   ? {IBAND_AI_MODEL:env.IBAND_AI_MODEL,IBAND_AI_API_KEY:env.IBAND_AI_API_KEY,IBAND_AI_BASE_URL:openAIURL}
+   : {IBAND_AI_MODEL:'gpt-isolated',IBAND_AI_API_KEY:'isolated-only',IBAND_AI_BASE_URL:env.IBAND_AI_BASE_URL};
   const port=await freePort(),base='http://127.0.0.1:'+port;
-  // Only explicit development Clerk and local provider/Mongo configuration reach the child.
-  server=spawn(process.execPath,['server.js'],{env:{PATH:env.PATH,HOME:env.HOME,NODE_ENV:'test',STUDIO_GENUINE_CLERK_AUTH_TRACE:'true',MONGO_URI:uri,PORT:String(port),MOVIE_MENTOR_CLERK_SECRET_KEY:key,MOVIE_MENTOR_CLERK_JWT_KEY:env.MOVIE_MENTOR_CLERK_JWT_KEY,MOVIE_MENTOR_CLERK_ISSUER:env.MOVIE_MENTOR_CLERK_ISSUER,MOVIE_MENTOR_AUDIENCE:env.MOVIE_MENTOR_AUDIENCE,MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON:env.MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON,MOVIE_MENTOR_ALLOWED_BROWSER_ORIGINS:origin,MOVIE_MENTOR_CANONICAL_STUDIO_ENABLED:'true',MOVIE_MENTOR_CLERK_SESSION_POLICY:'remote-required',IBAND_AI_PROVIDER:'openai',IBAND_AI_MODEL:'gpt-isolated',IBAND_AI_API_KEY:'isolated-only',IBAND_AI_BASE_URL:env.IBAND_AI_BASE_URL},stdio:['ignore','pipe','pipe']});
+  // Only explicit development Clerk and explicit provider and local Mongo configuration reach the child.
+  server=spawn(process.execPath,['server.js'],{env:{PATH:env.PATH,HOME:env.HOME,NODE_ENV:'test',STUDIO_GENUINE_CLERK_AUTH_TRACE:'true',MONGO_URI:uri,PORT:String(port),MOVIE_MENTOR_CLERK_SECRET_KEY:key,MOVIE_MENTOR_CLERK_JWT_KEY:env.MOVIE_MENTOR_CLERK_JWT_KEY,MOVIE_MENTOR_CLERK_ISSUER:env.MOVIE_MENTOR_CLERK_ISSUER,MOVIE_MENTOR_AUDIENCE:env.MOVIE_MENTOR_AUDIENCE,MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON:env.MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON,MOVIE_MENTOR_ALLOWED_BROWSER_ORIGINS:origin,MOVIE_MENTOR_CANONICAL_STUDIO_ENABLED:'true',MOVIE_MENTOR_CLERK_SESSION_POLICY:'remote-required',IBAND_AI_PROVIDER:'openai',...aiEnv},stdio:['ignore','pipe','pipe']});
   let mounted=false;
   let outputTail='';
   const remoteTrace=[];let remoteBuffer='';
@@ -92,7 +106,7 @@ async function verify(){
   const index=await readFile(resolve(root,'index.html'),'utf8'),main=await readFile(resolve(root,'src/main.jsx'),'utf8');
   assert.match(index,/src="\/src\/main.jsx"/);assert.match(main,/React.StrictMode/);assert.match(main,/ClerkProvider/);assert.match(main,/MovieMentorCreatorAuthenticationBridge/);
   // Actual pinned frontend and native Vite configuration; no Clerk alias or test entry.
-  vite=spawn(process.execPath,[resolve(root,'node_modules/vite/bin/vite.js'),'--host','127.0.0.1','--port','4173','--strictPort'],{cwd:root,env:{PATH:env.PATH,HOME:env.HOME,VITE_CLERK_PUBLISHABLE_KEY:publishableKey,VITE_API_BASE_URL:base},stdio:['ignore','ignore','ignore']});
+  vite=spawn(process.execPath,[resolve(root,'node_modules/vite/bin/vite.js'),'--mode','studio-development','--host','127.0.0.1','--port','4173','--strictPort'],{cwd:root,env:{PATH:env.PATH,HOME:env.HOME,VITE_CLERK_PUBLISHABLE_KEY:publishableKey,VITE_API_BASE_URL:base},stdio:['ignore','ignore','ignore']});
   const url=origin+'/studio/';
   await ready(vite,url);
   stage='genuine-browser-signin';
@@ -105,7 +119,7 @@ async function verify(){
   await locked.waitFor();assert.equal(await workspace.count(),0);
   await page.waitForFunction(()=>window.Clerk?.loaded===true,{},{timeout:30000});
   assert.equal(await page.evaluate(()=>!!window.Clerk.session),false);
-  assert.equal(provider.providerRequests.length,0);
+  assert.equal(await providerCallCount(),0);
   const ticket=await sdk.signInTokens.createSignInToken({userId:user.id,expiresInSeconds:60});
   sessionId=await page.evaluate(async token=>{
    const r=await window.Clerk.client.signIn.create({strategy:'ticket',ticket:token});
@@ -173,27 +187,62 @@ async function verify(){
   console.log('EVIDENCE genuine film created');
   stage='genuine-film-brief';
   await page.getByText('Film brief and guided prompts',{exact:true}).click();
-  const briefText='A genuine authenticated film planning brief';
+  const opening=genuineAI
+   ? 'Help me develop a mystery about a lighthouse keeper who finds a letter from her sister.'
+   : 'Genuine application opening scene';
+  const briefText=genuineAI?opening:'A genuine authenticated film planning brief';
+  const title='The Last Lighthouse Letter';
   await page.getByLabel('Tell me what you have in mind',{exact:true}).fill(briefText);
   await page.getByRole('button',{name:'Save film brief',exact:true}).click();
   await page.getByText('Film brief saved.',{exact:true}).waitFor({timeout:60000});
   assert.equal(await page.getByLabel('Saved film brief').textContent(),briefText);
-  assert.equal(provider.providerRequests.length,0);
+  assert.equal(await providerCallCount(),0);
+  const continuation=genuineAI
+   ? 'Continue the screenplay for my saved film, using my confirmed creative decisions.'
+   : 'Genuine application continuation';
+  if(genuineAI){
+   stage='genuine-film-development';
+   await page.getByRole('textbox',{name:'Movie title',exact:true}).fill(title);
+   await page.getByRole('button',{name:'Save movie title',exact:true}).click();
+   await page.getByText('Movie title saved.',{exact:true}).waitFor();
+   const save=async action=>{
+    const saved=page.waitForResponse(response=>response.url()===base+'/studio/film-development'&&response.request().method()==='POST');
+    const [response]=await Promise.all([saved,action()]);
+    assert.equal((await response.json()).ok,true);
+    await page.getByText('Film development saved.',{exact:true}).waitFor();
+   };
+   for(const text of ['The keeper finds the letter','The keeper climbs the lantern stairs']){
+    await page.getByRole('textbox',{name:'New scene',exact:true}).fill(text);
+    await save(()=>page.getByRole('button',{name:'Create scene',exact:true}).click());
+   }
+   await save(()=>page.getByRole('button',{name:'Move scene 2 up',exact:true}).click());
+   await page.getByRole('textbox',{name:'Screenplay draft',exact:true}).fill('INT. LIGHTHOUSE - NIGHT');
+   await save(()=>page.getByRole('button',{name:'Save script',exact:true}).click());
+   await page.getByRole('textbox',{name:'Decision to approve',exact:true}).fill('Keep the letter unsigned');
+   await save(()=>page.getByRole('button',{name:'Approve and save',exact:true}).click());
+   await save(()=>page.getByRole('region',{name:'Film development progression',exact:true}).getByRole('combobox').selectOption('Script'));
+   assert.equal(await providerCallCount(),0);
+  }
   const send=async message=>{
    stage='durable-conversation-editor-ready';
    await page.getByRole('textbox',{name:'Creator message',exact:true}).fill(message);
    stage='durable-conversation-submit';
    await page.getByRole('button',{name:'Send to Movie Mentor'}).click();
    stage='durable-conversation-publication';
-   await conversation.getByText(message,{exact:false}).waitFor({timeout:60000});
+   await conversation.getByText(message,{exact:true}).waitFor({timeout:genuineAI?150000:60000});
    await page.getByRole('button',{name:'Request editing'}).waitFor();
   };
-  await send('Genuine application opening scene');
+  if(genuineAI){
+   await page.getByRole('button',{name:'Use saved brief in conversation',exact:true}).click();
+   assert.equal(await page.getByRole('textbox',{name:'Creator message',exact:true}).inputValue(),opening);
+  }
+  await send(opening);
   stage='durable-conversation-mongo-readback';
   const original=await db.collection('projects').findOne({_id:film,ownerId:user.id});
   assert.equal(original.state.conversationMessages.length,2);
-  assert.equal(original.state.sessionHandoff.value.lastCreatorMessage,'Genuine application opening scene');
-  assert.equal(provider.providerRequests.length,5);
+  assert.equal(original.state.sessionHandoff.value.lastCreatorMessage,opening);
+  const openingCalls=await providerCallCount();
+  if(!genuineAI)assert.equal(openingCalls,5);
   assert.equal((await entitlements.findOne({principalId:user.id})).consumedUnits,1);
   stage='durable-conversation-film-discovery';
   await page.getByRole('button',{name:'Find my saved movies',exact:true}).click();
@@ -203,21 +252,67 @@ async function verify(){
   let documents=0;const nav=r=>{if(r.isNavigationRequest()&&r.frame()===page.mainFrame()&&new URL(r.url()).pathname==='/studio/')documents++};
   page.on('request',nav);await page.reload();page.off('request',nav);
   assert.equal(documents,1);assert.equal(await page.evaluate(()=>performance.getEntriesByType('navigation')[0]?.type),'reload');
-  await workspace.waitFor({timeout:60000});await conversation.getByText('Genuine application opening scene',{exact:false}).waitFor({timeout:60000});
+  await workspace.waitFor({timeout:60000});await conversation.getByText(opening,{exact:true}).waitFor({timeout:60000});
   assert.equal(await selected.textContent(),film);
   await page.waitForFunction(t=>document.querySelector('[aria-label="Saved film brief"]')?.textContent===t,briefText);
+  if(genuineAI)await page.waitForFunction(t=>document.querySelector('[aria-label="Selected movie title"]')?.textContent===t,title);
   assert.notEqual(await localSession.textContent(),firstLocal);
   assert.equal(await page.evaluate(()=>window.Clerk.session.id),sessionId);
   assert.deepEqual(await db.collection('projects').findOne({_id:film}),original);
-  assert.equal(provider.providerRequests.length,5);
-  await send('Genuine application continuation');
+  assert.equal(await providerCallCount(),openingCalls);
+  let committedTurns=1;
+  if(genuineAI){
+   const decision="Let's set the climax at dawn.";
+   await send(decision);
+   await page.getByRole('region',{name:'Saved creator decisions',exact:true}).getByText(decision,{exact:true}).waitFor();
+   committedTurns++;
+  }
+  await send(continuation);
+  committedTurns++;
   const continued=await db.collection('projects').findOne({_id:film,ownerId:user.id});
-  assert.equal(continued.state.conversationMessages.length,4);
+  assert.equal(continued.state.conversationMessages.length,committedTurns*2);
   assert.deepEqual(continued.state.conversationMessages.slice(0,2),original.state.conversationMessages);
-  assert.equal(continued.state.sessionHandoff.value.lastCreatorMessage,'Genuine application continuation');
-  assert.equal(await db.collection('studio_conversation_receipts').countDocuments({projectId:film}),2);
-  assert.equal(provider.providerRequests.length,10);
-  assert.equal((await entitlements.findOne({principalId:user.id})).consumedUnits,2);
+  assert.equal(continued.state.sessionHandoff.value.lastCreatorMessage,continuation);
+  assert.equal(await db.collection('studio_conversation_receipts').countDocuments({projectId:film}),committedTurns);
+  const settledCalls=await providerCallCount();
+  assert.equal((await entitlements.findOne({principalId:user.id})).consumedUnits,committedTurns);
+  if(genuineAI){
+   stage='genuine-openai-durable-evidence';
+   const turns=continued.state.conversationMessages.filter(message=>message.role==='creator');
+   const executions=db.collection('movie_mentor_inference_execution');
+   const effects=db.collection('movie_mentor_provider_effect_reality');
+   const operations=db.collection('movie_mentor_provider_operation_reality');
+   const responseIds=new Set();
+   for(const turn of turns){
+    const execution=await executions.findOne({projectId:film,principalId:user.id,creatorTurnId:turn.id});
+    assert.ok(execution);
+    const observed=await effects.find({executionId:execution.executionId,state:'confirmed'}).toArray();
+    for(const slotId of ['semantic','story','character','continuity','synthesis']){
+     const effect=observed.find(row=>row.slotId===slotId);
+     const result=effect?.evidence.find(row=>row.provider==='openai'&&row.source==='provider-response'&&/^resp_/.test(row.externalEffectId));
+     assert.ok(result);
+     assert.equal(responseIds.has(result.externalEffectId),false);
+     responseIds.add(result.externalEffectId);
+    }
+    if(turn.text===continuation){
+     const synthesis=await operations.findOne({executionId:execution.executionId,slotId:'synthesis'});
+     const input=synthesis?.reconstructionInput;
+     assert.equal(input?.memoryContext?.savedFilm?.projectId,film);
+     assert.equal(input.memoryContext.savedFilm.stage,'Script');
+     assert.equal(input.memoryContext.savedFilm.scriptExcerpt,'INT. LIGHTHOUSE - NIGHT');
+     assert.equal(input.memoryContext.savedFilm.title,title);
+     assert.equal(input.memoryContext.savedFilm.brief,briefText);
+     assert.deepEqual(input.memoryContext.savedFilm.scenes.map(scene=>scene.text),
+      ['The keeper climbs the lantern stairs','The keeper finds the letter']);
+     assert.ok(input.memoryContext.savedFilm.recentConversation.some(message=>message.role==='creator'&&message.text===opening));
+     assert.ok(input.memoryContext.savedFilm.approvals.some(approval=>approval.text==='Keep the letter unsigned'));
+     assert.ok(input.creatorConfirmedContext.some(item=>item.evidence==="Let's set the climax at dawn."));
+    }
+   }
+   assert.equal(responseIds.size,committedTurns*5);
+  }else{
+   assert.equal(settledCalls,10);
+  }
   stage='genuine-remote-revocation';
   const current=await issue();
   assert.equal((await verifyCredential(input(current))).sessionReference,sessionId);
@@ -229,14 +324,14 @@ async function verify(){
   assert.equal((await composition.verifyCredential(input(current))).verified,true);
   assert.equal((await request('/studio/read',current,{projectId:film})).status,401);
   assert.equal((await request('/studio/native-execution-initiate',current,{projectId:film,creatorMessage:{id:'denied-turn',role:'creator',text:'must not execute'}})).status,401);
-  assert.deepEqual(await snapshot(),before);assert.equal(provider.providerRequests.length,10);
+  assert.deepEqual(await snapshot(),before);assert.equal(await providerCallCount(),settledCalls);
   stage='revoked-browser-reload';
   await page.reload();await locked.waitFor({timeout:60000});
   // Wait for genuine SDK initialization, then ensure the server-denied workspace stays absent.
   await page.waitForFunction(()=>window.Clerk?.loaded===true,{},{timeout:30000});
   await page.waitForFunction(()=>!window.Clerk.session||!!document.querySelector('[data-denial-reason]'),{},{timeout:30000});
   assert.equal(await workspace.count(),0);
-  assert.deepEqual(await snapshot(),before);assert.equal(provider.providerRequests.length,10);
+  assert.deepEqual(await snapshot(),before);assert.equal(await providerCallCount(),settledCalls);
   assert.equal(await readFile(resolve(root,'index.html'),'utf8'),index);assert.equal(await readFile(resolve(root,'src/main.jsx'),'utf8'),main);
   console.log('EVIDENCE genuine application durable reload and revoked request denial');
   console.log('EVIDENCE genuine remote deadline count '+remoteTrace.filter(x=>x.deadline).length);
@@ -284,7 +379,7 @@ async function verify(){
     }));
     const currentCredential=await page.evaluate(async()=>{try{return await window.Clerk?.session?.getToken()}catch{return null}});
     console.log('EVIDENCE genuine registration boundary '+JSON.stringify({createWitness,clicks:browserState.clicks,createDisabled:browserState.createDisabled,signedIn:browserState.signedIn,workspaceChanged:browserState.sessionIdentity!==firstLocal,status:browserState.status,credentialChanged:!!currentCredential&&currentCredential!==first,journalPresent:!!journal,ownedProjectCount:await db.collection('projects').countDocuments({ownerId:user.id}),dispatches:dispatches.slice(-80),failures:failures.slice(-80)}));
-   console.log('EVIDENCE genuine application failure '+JSON.stringify({stage,trace:safeTrace,providerCalls:provider.providerRequests.length,workspaceVisible:await workspace.count(),lockedVisible:await locked.count(),timeout:error?.name==='TimeoutError',assertion:error?.code==='ERR_ASSERTION'}));
+   console.log('EVIDENCE genuine application failure '+JSON.stringify({stage,trace:safeTrace,providerCalls:await providerCallCount(),workspaceVisible:await workspace.count(),lockedVisible:await locked.count(),timeout:error?.name==='TimeoutError',assertion:error?.code==='ERR_ASSERTION'}));
    throw error;
   }
  }finally{
@@ -301,6 +396,8 @@ async function verify(){
    await mongoose.disconnect();
   }
  }
- console.log('GREEN APPLICATION_STUDIO_GENUINE_CLERK_ACTUAL_ENTRYPOINT_DURABLE_RELOAD_REVOCATION');
+ console.log(genuineAI
+  ? 'GREEN APPLICATION_STUDIO_GENUINE_CLERK_OPENAI_DURABLE_CREATOR_JOURNEY'
+  : 'GREEN APPLICATION_STUDIO_GENUINE_CLERK_ACTUAL_ENTRYPOINT_DURABLE_RELOAD_REVOCATION');
 }
 try{await verify()}catch{console.error('HELD genuine application verification at stage: '+stage);process.exitCode=1}

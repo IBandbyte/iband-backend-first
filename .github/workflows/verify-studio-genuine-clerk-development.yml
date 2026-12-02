@@ -1,27 +1,29 @@
-name: Genuine Clerk Development Session Verification
+name: Genuine Studio Development Services
 on:
   workflow_dispatch:
   push:
-    branches: [verify/christmas-studio-backend-authority, verify/studio-atomic-creator-decisions]
+    branches: [verify/christmas-studio-backend-authority, verify/studio-atomic-creator-decisions, verify/studio-ai-provider-connectivity]
 permissions:
   contents: read
 jobs:
   genuine-clerk:
-    if: github.ref == 'refs/heads/verify/christmas-studio-backend-authority' || github.ref == 'refs/heads/verify/studio-atomic-creator-decisions'
+    if: github.ref == 'refs/heads/verify/christmas-studio-backend-authority' || github.ref == 'refs/heads/verify/studio-atomic-creator-decisions' || (github.ref == 'refs/heads/verify/studio-ai-provider-connectivity' && vars.STUDIO_GENUINE_AI_ENABLED == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: studio-clerk-development
+    environment: ${{ github.ref == 'refs/heads/verify/studio-ai-provider-connectivity' && 'studio-ai-development' || 'studio-clerk-development' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version-file: .nvmrc
       - name: Parse verifier before dependency installation
         run: |
+          node --check scripts/check-studio-development-ai-provider.mjs
           node --check scripts/verify-studio-genuine-clerk-development.mjs
           node --check scripts/verify-studio-genuine-clerk-application.mjs
-      - run: npm install --no-package-lock --ignore-scripts --no-audit --no-fund
-      - run: npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright @clerk/testing
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
       - name: Verify genuine development credentials and revoke disposable session
         env:
@@ -33,6 +35,16 @@ jobs:
           MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON: ${{ vars.MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON }}
           STUDIO_CLERK_TEST_USER_ID: ${{ secrets.STUDIO_CLERK_TEST_USER_ID }}
         run: node scripts/verify-studio-genuine-clerk-development.mjs
+
+      - name: Verify genuine OpenAI structured output
+        if: github.ref == 'refs/heads/verify/studio-ai-provider-connectivity'
+        env:
+          STUDIO_AI_PROVIDER_TEST: 'true'
+          IBAND_AI_PROVIDER: openai
+          IBAND_AI_MODEL: ${{ vars.IBAND_AI_MODEL }}
+          IBAND_AI_API_KEY: ${{ secrets.IBAND_AI_API_KEY }}
+          IBAND_AI_BASE_URL: https://api.openai.com/v1/responses
+        run: node scripts/check-studio-development-ai-provider.mjs
 
       - name: Start isolated Mongo replica set
         run: |
@@ -50,12 +62,12 @@ jobs:
       - name: Pin application frontend
         run: |
           git init frontend
-          git -C frontend fetch --depth=1 https://github.com/IBandbyte/Iband-frontend-first.git a4cb4de2c1188f232f7d91ce239887aca5d835f7
+          git -C frontend fetch --depth=1 https://github.com/IBandbyte/Iband-frontend-first.git 380cae2c893a5bd3bff74092a5a3348fd26fb560
           git -C frontend checkout --detach FETCH_HEAD
-          test "$(git -C frontend rev-parse HEAD)" = a4cb4de2c1188f232f7d91ce239887aca5d835f7
+          test "$(git -C frontend rev-parse HEAD)" = 380cae2c893a5bd3bff74092a5a3348fd26fb560
       - name: Install actual frontend dependencies
-        run: npm install --prefix frontend --no-package-lock --ignore-scripts --no-audit --no-fund
-      - name: Verify genuine Clerk through actual application
+        run: npm ci --prefix frontend --ignore-scripts --no-audit --no-fund
+      - name: Verify genuine services through actual application
         env:
           STUDIO_GENUINE_CLERK_TEST: 'true'
           MOVIE_MENTOR_CLERK_SECRET_KEY: ${{ secrets.MOVIE_MENTOR_CLERK_SECRET_KEY }}
@@ -64,5 +76,10 @@ jobs:
           MOVIE_MENTOR_AUDIENCE: ${{ vars.MOVIE_MENTOR_AUDIENCE }}
           MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON: ${{ vars.MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON }}
           STUDIO_CLERK_TEST_USER_ID: ${{ secrets.STUDIO_CLERK_TEST_USER_ID }}
+          STUDIO_AI_PROVIDER_TEST: ${{ github.ref == 'refs/heads/verify/studio-ai-provider-connectivity' }}
+          IBAND_AI_PROVIDER: openai
+          IBAND_AI_MODEL: ${{ github.ref == 'refs/heads/verify/studio-ai-provider-connectivity' && vars.IBAND_AI_MODEL || '' }}
+          IBAND_AI_API_KEY: ${{ github.ref == 'refs/heads/verify/studio-ai-provider-connectivity' && secrets.IBAND_AI_API_KEY || '' }}
+          IBAND_AI_BASE_URL: https://api.openai.com/v1/responses
           MOVIE_MENTOR_ISOLATED_MONGO_URI: mongodb://127.0.0.1:27017/studio_genuine_application?replicaSet=rs0
         run: node scripts/verify-studio-genuine-clerk-application.mjs
