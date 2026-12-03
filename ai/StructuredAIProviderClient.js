@@ -19,7 +19,7 @@ function validateStructuredValue(value,schema,path="$",issues=[]){if(!schema||ty
 function validateStructuredOutput(value,schema){const issues=[];if(value===null||value===undefined)return{valid:false,issues:["$:structured_output_missing"]};validateStructuredValue(value,schema,"$",issues);return{valid:issues.length===0,issues}}
 function validateExecutionRequest({task,systemInstructions,schema,schemaName}={}){const issues=[];if(!cleanString(task))issues.push("task_required");if(!cleanString(systemInstructions))issues.push("system_instructions_required");if(!schema||typeof schema!=="object"||Array.isArray(schema))issues.push("structured_schema_required");if(!cleanString(schemaName))issues.push("schema_name_required");return{valid:!issues.length,issues}}
 function assertStructuredOutput(value,schema){const validation=validateStructuredOutput(value,schema);if(validation.valid)return value;const e=new Error("AI provider structured output failed local schema validation.");e.code="AI_PROVIDER_STRUCTURED_OUTPUT_SCHEMA_INVALID";e.providerFailureCategory="structured-output";e.retryable=false;e.validationIssues=validation.issues.slice(0,100);throw e}
-function reportStructuredValidation(operation, status) {
+export function reportStructuredValidation(operation, status) {
   if (process.env.STUDIO_GENUINE_AI_DIAGNOSTIC !== "true" || !process.connected || !operation) return;
   process.send({ studioDiagnostic: "structured-validation", providerCallId: operation.providerOperationId, status }, () => {});
 }

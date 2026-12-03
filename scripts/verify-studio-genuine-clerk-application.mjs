@@ -179,9 +179,12 @@ async function verify(){
        const validProject=value=>typeof value==='string'&&/^movie-project-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
        row.registration={requestProjectPresent:Object.hasOwn(sent||{},'projectId'),requestProjectValid:validProject(sent?.projectId),enabled:body?.enabled===true,responseProjectPresent:Object.hasOwn(body||{},'projectId'),responseProjectValid:validProject(body?.projectId),projectMatches:validProject(sent?.projectId)&&sent.projectId===body?.projectId};
       }
-     if(u.pathname==='/studio/native-execution-initiate' && res.status()>=400){
-      const code=body?.code??body?.error?.code;
-      row.executionErrorCode=typeof code==='string'&&/^(?:MOVIE_MENTOR|AI_PROVIDER|STUDIO)_[A-Z0-9_]{1,100}$/.test(code)?code:null;
+     if(u.pathname==='/studio/native-execution-initiate'){
+      row.turnStatus=['mentor-response-ready','clarification-required','continuity-clarification-required'].includes(body?.status)?body.status:null;
+      if(res.status()>=400){
+       const code=body?.code??body?.error?.code;
+       row.executionErrorCode=typeof code==='string'&&/^(?:MOVIE_MENTOR|AI_PROVIDER|SEMANTIC|STUDIO)_[A-Z0-9_]{1,100}$/.test(code)?code:null;
+      }
      }
      if(u.pathname==='/studio/strict-conversation-settle'){
       row.settlement={projectMatches:body?.projectId===sent?.projectId,operationMatches:body?.operationId===sent?.operationId,turnMatches:body?.creatorTurnId===sent?.creatorTurnId,revisionMatches:body?.committedRevision===sent?.expectedRevision+1,commitPresent:typeof body?.serverCommitId==='string'&&body.serverCommitId.length>0};

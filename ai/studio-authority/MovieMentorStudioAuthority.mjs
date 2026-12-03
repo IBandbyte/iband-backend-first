@@ -25,6 +25,15 @@ import {createStudioOwnerVaultAuthority} from './isolated-studio-owner-vault-aut
 import {createNativeFilmRegistration} from './isolated-native-film-registration.mjs';
 import {createStudioVaultExpressRouter} from './isolated-studio-vault-express-router.mjs';
 
+const publishableMentorStatuses=new Set(['mentor-response-ready','clarification-required','continuity-clarification-required']);
+export function studioMentorPublicationResponse(value,{projectId,creatorTurnId,requestDigest}){
+ if(value?.success!==true||!publishableMentorStatuses.has(value.status)||typeof value.text!=='string'||!value.text.trim())return value;
+ return {
+  ...value,ok:true,projectId,creatorTurnId,requestDigest,
+  mentorMessage:{id:'mentor-'+creatorTurnId,role:'mentor',text:value.text,metadata:{backendMetadata:{creatorTurnId}}},
+ };
+}
+
 // Explicit initialization only. No production mount or connection side effect.
 export async function createMovieMentorStudioAuthority({connection=mongoose.connection,env=process.env,sessionAuthority=null}={}){
  const auth=createMovieMentorProductionAuthenticationComposition({env});
@@ -115,7 +124,7 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
     res.locals.savedStudioFilm=bound.savedFilm;
     req.body={projectId:bound.projectId,creatorTurnId:bound.creatorTurnId,message:body.creatorMessage.text,options:{}};
     const reply=res.json.bind(res);
-    res.json=value=>reply(value?.success===true&&value.status==='mentor-response-ready'&&typeof value.text==='string'?{...value,ok:true,projectId:bound.projectId,creatorTurnId:bound.creatorTurnId,requestDigest:bound.requestDigest,mentorMessage:{id:'mentor-'+bound.creatorTurnId,role:'mentor',text:value.text,metadata:{backendMetadata:{creatorTurnId:bound.creatorTurnId}}}}:value);
+    res.json=value=>reply(studioMentorPublicationResponse(value,bound));
     req.url='/turn';
     return turns(req,res,next);
    }catch(error){return next(error)}
