@@ -1,19 +1,35 @@
 name: Genuine Studio Development Services
 on:
   workflow_dispatch:
+    inputs:
+      diagnostic_head:
+        description: 'Full commit SHA reviewed for the paid development diagnostic'
+        required: false
+        type: string
   push:
-    branches: [verify/christmas-studio-backend-authority, verify/studio-atomic-creator-decisions, verify/studio-ai-provider-connectivity]
+    branches: [verify/christmas-studio-backend-authority, verify/studio-atomic-creator-decisions]
 permissions:
   contents: read
 jobs:
   genuine-clerk:
-    if: github.ref == 'refs/heads/verify/christmas-studio-backend-authority' || github.ref == 'refs/heads/verify/studio-atomic-creator-decisions' || (github.ref == 'refs/heads/verify/studio-ai-provider-connectivity' && vars.STUDIO_GENUINE_AI_ENABLED == 'true')
+    if: >-
+      github.ref == 'refs/heads/verify/christmas-studio-backend-authority' ||
+      github.ref == 'refs/heads/verify/studio-atomic-creator-decisions' ||
+      (github.event_name == 'workflow_dispatch' &&
+       github.run_attempt == '1' &&
+       github.ref == 'refs/heads/verify/studio-ai-provider-connectivity' &&
+       inputs.diagnostic_head == github.sha &&
+       vars.STUDIO_GENUINE_AI_ENABLED == 'true')
+    concurrency:
+      group: studio-genuine-development-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: ${{ github.ref == 'refs/heads/verify/studio-ai-provider-connectivity' && 'studio-ai-development' || 'studio-clerk-development' }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:

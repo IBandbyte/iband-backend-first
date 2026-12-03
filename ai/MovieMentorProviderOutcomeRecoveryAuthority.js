@@ -120,7 +120,18 @@ function createMovieMentorProviderOutcomeRecoveryAuthority({ readProviderOperati
     if (responseId && responseId !== externalEffectId) return conflictingEffect(binding, operation, { reason: "provider-recovery-response-id-conflict", recoveredResponseId: responseId, externalEffectId });
     return confirmedEffect(binding, operation, externalEffectId, { recoveryAuthorized: true, recovered: true, recoveryMethod: request.method, recoveredProviderResponse: clone(recovered.response), ...(recoveryProof ? { recoveryOwnerId: recoveryProof.ownerId, recoveryLeaseGeneration: recoveryProof.leaseGeneration } : {}) });
   }
-  return freeze({ reconcile });
+  async function observeReconciliation(request) {
+    const result = await reconcile(request);
+    if (process.env.STUDIO_GENUINE_AI_DIAGNOSTIC === "true" && process.connected) {
+      process.send({
+        studioDiagnostic: "provider-recovery",
+        providerCallId: result.providerCallId,
+        status: result.recovered ? "retrieved" : result.recoveryAuthorized ? "retrieval-failed" : "denied",
+      }, () => {});
+    }
+    return result;
+  }
+  return freeze({ reconcile: observeReconciliation });
 }
 
 export { VERSION as MOVIE_MENTOR_PROVIDER_OUTCOME_RECOVERY_AUTHORITY_VERSION, DOMAIN as MOVIE_MENTOR_PROVIDER_OUTCOME_RECOVERY_AUTHORITY_DOMAIN, OUTCOMES as MOVIE_MENTOR_PROVIDER_OUTCOME_RECOVERY_OUTCOMES, createMovieMentorProviderOutcomeRecoveryAuthority };

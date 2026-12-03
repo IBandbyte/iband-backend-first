@@ -271,7 +271,7 @@ function createFencedInferenceOrchestrationDeps({ execution, inferenceExecutionA
     const decision = await inferenceExecutionAuthority.claimProviderCall({ execution, slotId, task });
     if (decision?.dispatchAuthorized !== true) {
       if (decision?.reason === "provider-call-slot-already-admitted") {
-        return recoverPreviouslyAdmittedProviderResult({
+        const recovery = recoverPreviouslyAdmittedProviderResult({
           decision,
           execution,
           slotId,
@@ -281,6 +281,20 @@ function createFencedInferenceOrchestrationDeps({ execution, inferenceExecutionA
           readProviderOperation: inferenceExecutionAuthority?.readProviderOperation,
           reconstructRecoveredResult,
         });
+        if (process.env.STUDIO_GENUINE_AI_DIAGNOSTIC !== "true" || !process.connected) return recovery;
+        const providerCallId = decision.existingProviderCall?.providerCallId || decision.existingProviderCallId;
+        const report = (status, code = null) => process.send({
+          studioDiagnostic: "historical-reconstruction", providerCallId, status, code,
+        }, () => {});
+        try {
+          const result = await recovery;
+          report("passed");
+          return result;
+        } catch (error) {
+          const code = typeof error?.code === "string" && /^MOVIE_MENTOR_PROVIDER_RECOVERY_[A-Z0-9_]{1,90}$/.test(error.code) ? error.code : null;
+          report("failed", code);
+          throw error;
+        }
       }
       throw runtimeError("MOVIE_MENTOR_INFERENCE_PROVIDER_CALL_NOT_AUTHORIZED", "Provider call was not admitted under the current durable execution lease.", {
         reason: decision?.reason || "provider-call-not-authorized",

@@ -13,6 +13,9 @@ import {startIsolatedProvider} from './studio-isolated-provider-fixture.mjs';
 import {MOVIE_MENTOR_INFERENCE_EXECUTION_REQUIRED_UNIQUE_INDEXES as EXECUTION_REQUIRED} from '../ai/MovieMentorInferenceExecutionPhysicalAuthority.js';
 import {MOVIE_MENTOR_INFERENCE_SETTLEMENT_REQUIRED_UNIQUE_INDEXES as SETTLEMENT_REQUIRED} from '../ai/MovieMentorInferenceSettlementPhysicalAuthority.js';
 
+import {createMovieMentorProviderOutcomeRecoveryAuthority} from '../ai/MovieMentorProviderOutcomeRecoveryAuthority.js';
+import {digestMovieMentorProviderReconstructionInput} from '../ai/MovieMentorProviderOperationAuthority.js';
+
 let stage='configuration';
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function freePort(){
@@ -88,7 +91,20 @@ async function verify(){
    : {IBAND_AI_MODEL:'gpt-isolated',IBAND_AI_API_KEY:'isolated-only',IBAND_AI_BASE_URL:env.IBAND_AI_BASE_URL};
   const port=await freePort(),base='http://127.0.0.1:'+port;
   // Only explicit development Clerk and explicit provider and local Mongo configuration reach the child.
-  server=spawn(process.execPath,['server.js'],{env:{PATH:env.PATH,HOME:env.HOME,NODE_ENV:'test',STUDIO_GENUINE_CLERK_AUTH_TRACE:'true',MONGO_URI:uri,PORT:String(port),MOVIE_MENTOR_CLERK_SECRET_KEY:key,MOVIE_MENTOR_CLERK_JWT_KEY:env.MOVIE_MENTOR_CLERK_JWT_KEY,MOVIE_MENTOR_CLERK_ISSUER:env.MOVIE_MENTOR_CLERK_ISSUER,MOVIE_MENTOR_AUDIENCE:env.MOVIE_MENTOR_AUDIENCE,MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON:env.MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON,MOVIE_MENTOR_ALLOWED_BROWSER_ORIGINS:origin,MOVIE_MENTOR_CANONICAL_STUDIO_ENABLED:'true',MOVIE_MENTOR_CLERK_SESSION_POLICY:'remote-required',IBAND_AI_PROVIDER:'openai',...aiEnv},stdio:['ignore','pipe','pipe']});
+  const diagnosticEvents=new Map();
+  server=spawn(process.execPath,['server.js'],{env:{PATH:env.PATH,HOME:env.HOME,NODE_ENV:'test',STUDIO_GENUINE_AI_DIAGNOSTIC:String(genuineAI),STUDIO_GENUINE_CLERK_AUTH_TRACE:'true',MONGO_URI:uri,PORT:String(port),MOVIE_MENTOR_CLERK_SECRET_KEY:key,MOVIE_MENTOR_CLERK_JWT_KEY:env.MOVIE_MENTOR_CLERK_JWT_KEY,MOVIE_MENTOR_CLERK_ISSUER:env.MOVIE_MENTOR_CLERK_ISSUER,MOVIE_MENTOR_AUDIENCE:env.MOVIE_MENTOR_AUDIENCE,MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON:env.MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON,MOVIE_MENTOR_ALLOWED_BROWSER_ORIGINS:origin,MOVIE_MENTOR_CANONICAL_STUDIO_ENABLED:'true',MOVIE_MENTOR_CLERK_SESSION_POLICY:'remote-required',IBAND_AI_PROVIDER:'openai',...aiEnv},stdio:['ignore','pipe','pipe',...(genuineAI?['ipc']:[])]});
+  server.on('message', message=>{
+   const {studioDiagnostic,providerCallId,status,code}=message??{};
+   if(typeof providerCallId!=='string')return;
+   const row=diagnosticEvents.get(providerCallId)??{};
+   if(studioDiagnostic==='structured-validation'&&['passed','failed'].includes(status))row.validation=status;
+   if(studioDiagnostic==='provider-recovery'&&['retrieved','retrieval-failed','denied'].includes(status))row.recovery=status;
+   if(studioDiagnostic==='historical-reconstruction'&&['passed','failed'].includes(status)){
+    row.reconstruction=status;
+    row.reconstructionCode=typeof code==='string'&&/^MOVIE_MENTOR_PROVIDER_RECOVERY_[A-Z0-9_]{1,90}$/.test(code)?code:null;
+   }
+   diagnosticEvents.set(providerCallId,row);
+  });
   let mounted=false;
   let outputTail='';
   const remoteTrace=[];let remoteBuffer='';
@@ -365,20 +381,49 @@ async function verify(){
      const slots=['semantic','story','character','continuity','synthesis'];
      const scoped={executionId:{$in:executions.map(row=>row.executionId)}};
      const [operations,effects]=await Promise.all([
-      db.collection('movie_mentor_provider_operation_reality').find(scoped,{projection:{executionId:1,providerCallId:1,reconstructionInputBoundAt:1}}).toArray(),
-      db.collection('movie_mentor_provider_effect_reality').find(scoped,{projection:{executionId:1,providerCallId:1,state:1,'evidence.provider':1,'evidence.source':1}}).toArray()
+      db.collection('movie_mentor_provider_operation_reality').find(scoped).toArray(),
+      db.collection('movie_mentor_provider_effect_reality').find(scoped).toArray()
      ]);
-     durable.executionSlots=executions.map(execution=>slots.map(slotId=>{
+     durable.executionSlots=await Promise.all(executions.map(execution=>Promise.all(slots.map(async slotId=>{
       const claim=execution.providerCalls?.find(row=>row.slotId===slotId);
       const matches=row=>row.executionId===execution.executionId&&row.providerCallId===claim?.providerCallId;
       const operation=operations.find(matches);
       const effect=effects.find(matches);
+      const operationIdentityMatches=!!operation&&operation.slotId===slotId&&operation.task===claim?.task;
+      const observed=diagnosticEvents.get(claim?.providerCallId);
+      const reconstructionInputIntegrity=operation?.reconstructionInput!=null&&
+       operation.reconstructionInputDigest===digestMovieMentorProviderReconstructionInput(operation.reconstructionInput);
+      let recoveryPreflight='slot-unclaimed';
+      if(claim&&genuineAI&&!operationIdentityMatches){
+       recoveryPreflight=operation?'provider-operation-binding-conflict':'provider-operation-not-found';
+      }else if(claim&&genuineAI){
+       const authority=createMovieMentorProviderOutcomeRecoveryAuthority({
+        readProviderOperation:async()=>operation,
+        readProviderEffectReality:async()=>effect,
+        requireRecoveryAuthority:true,
+        assertCurrentRecoveryAuthority:async()=>({authorized:false}),
+        recoverProviderResponse:async()=>{throw Error('diagnostic-retrieval-disabled');},
+       });
+       try{
+        const decision=await authority.reconcile({providerCallId:claim.providerCallId});
+        recoveryPreflight=decision.reason==='provider-recovery-authority-required'
+         ? (execution.phase==='active'&&new Date(execution.leaseExpiresAt).getTime()>Date.now()
+           ? 'provider-evidence-ready-live-lease-proof-required'
+           : 'provider-evidence-ready-no-active-lease-at-snapshot')
+         : decision.reason;
+       }catch{recoveryPreflight='durable-recovery-preflight-failed';}
+      }else if(claim){recoveryPreflight='isolated-provider';}
       return {
        slotId,claimed:!!claim,operationBound:!!operation,reconstructionInputBound:!!operation?.reconstructionInputBoundAt,
+       operationIdentityMatches,reconstructionInputIntegrity,historicalModelBound:typeof operation?.providerModel==='string'&&!!operation.providerModel.trim(),
        effectState:effect?(['unknown','confirmed','conflict'].includes(effect.state)?effect.state:'other'):null,
-       openAIResponseObserved:effect?.evidence?.some(row=>row.provider==='openai'&&row.source==='provider-response')===true
+       openAIResponseObserved:effect?.evidence?.some(row=>row.provider==='openai'&&row.source==='provider-response')===true,
+       structuredValidation:observed?.validation??'not-observed',
+       recoveryPreflight,liveRecovery:observed?.recovery??'not-observed',
+       historicalReconstruction:observed?.reconstruction??'not-observed',
+       historicalReconstructionCode:observed?.reconstructionCode??null,
       };
-     }));
+     }))));
    }
    console.log('EVIDENCE genuine settlement durable state '+JSON.stringify(durable));
    if(lastDeniedCredential){
