@@ -163,6 +163,10 @@ async function verify(){
        const validProject=value=>typeof value==='string'&&/^movie-project-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
        row.registration={requestProjectPresent:Object.hasOwn(sent||{},'projectId'),requestProjectValid:validProject(sent?.projectId),enabled:body?.enabled===true,responseProjectPresent:Object.hasOwn(body||{},'projectId'),responseProjectValid:validProject(body?.projectId),projectMatches:validProject(sent?.projectId)&&sent.projectId===body?.projectId};
       }
+     if(u.pathname==='/studio/native-execution-initiate' && res.status()>=400){
+      const code=body?.code??body?.error?.code;
+      row.executionErrorCode=typeof code==='string'&&/^(?:MOVIE_MENTOR|AI_PROVIDER|STUDIO)_[A-Z0-9_]{1,100}$/.test(code)?code:null;
+     }
      if(u.pathname==='/studio/strict-conversation-settle'){
       row.settlement={projectMatches:body?.projectId===sent?.projectId,operationMatches:body?.operationId===sent?.operationId,turnMatches:body?.creatorTurnId===sent?.creatorTurnId,revisionMatches:body?.committedRevision===sent?.expectedRevision+1,commitPresent:typeof body?.serverCommitId==='string'&&body.serverCommitId.length>0};
      }
@@ -356,8 +360,25 @@ async function verify(){
      db.collection('studio_conversation_receipts').find({projectId,ownerId}).toArray(),
      entitlements.findOne({principalId:ownerId})
     ]);
-    const allowedPhase=new Set(['settled','reserved','running','executing','completed','failed','cancelled','pending','initiated','result-ready','result-finalized']);
+    const allowedPhase=new Set(['active','closing','closed','finalized','settled','aborted','quarantined']);
     durable={projectPresent:!!project,projectRevision:project?.revision??null,canonicalRevision:canonical?.revision??null,messages:project?.state?.conversationMessages?.length??null,handoffPresent:!!project?.state?.sessionHandoff,bindingCount:bindings.length,admissionCount:admissions.length,activeWriter:!!canonical?.activeWriterFence,boundWriterMatches:!!canonical?.activeWriterFence&&canonical.activeWriterFence===canonical.nativeExecutionBoundWriterFence,matchingBinding:bindings.some(x=>x.fence===canonical?.activeWriterFence),matchingAdmission:admissions.some(x=>x.fence===canonical?.activeWriterFence&&x.status==='admitted'),executionCount:executions.length,executionPhases:executions.map(x=>allowedPhase.has(x.phase)?x.phase:'other'),receiptCount:receipts.length,consumedUnits:entitlement?.consumedUnits??null,reservedUnits:entitlement?.reservedUnits??null};
+     const slots=['semantic','story','character','continuity','synthesis'];
+     const scoped={executionId:{$in:executions.map(row=>row.executionId)}};
+     const [operations,effects]=await Promise.all([
+      db.collection('movie_mentor_provider_operation_reality').find(scoped,{projection:{executionId:1,providerCallId:1,reconstructionInputBoundAt:1}}).toArray(),
+      db.collection('movie_mentor_provider_effect_reality').find(scoped,{projection:{executionId:1,providerCallId:1,state:1,'evidence.provider':1,'evidence.source':1}}).toArray()
+     ]);
+     durable.executionSlots=executions.map(execution=>slots.map(slotId=>{
+      const claim=execution.providerCalls?.find(row=>row.slotId===slotId);
+      const matches=row=>row.executionId===execution.executionId&&row.providerCallId===claim?.providerCallId;
+      const operation=operations.find(matches);
+      const effect=effects.find(matches);
+      return {
+       slotId,claimed:!!claim,operationBound:!!operation,reconstructionInputBound:!!operation?.reconstructionInputBoundAt,
+       effectState:effect?(['unknown','confirmed','conflict'].includes(effect.state)?effect.state:'other'):null,
+       openAIResponseObserved:effect?.evidence?.some(row=>row.provider==='openai'&&row.source==='provider-response')===true
+      };
+     }));
    }
    console.log('EVIDENCE genuine settlement durable state '+JSON.stringify(durable));
    if(lastDeniedCredential){
