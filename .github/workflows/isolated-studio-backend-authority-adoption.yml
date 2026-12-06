@@ -39,6 +39,8 @@ jobs:
           git -C frontend fetch --depth=1 https://github.com/IBandbyte/Iband-frontend-first.git 380cae2c893a5bd3bff74092a5a3348fd26fb560
           git -C frontend checkout --detach FETCH_HEAD
           test "$(git -C frontend rev-parse HEAD)" = 380cae2c893a5bd3bff74092a5a3348fd26fb560
+          git -C frontend apply --index --binary "$GITHUB_WORKSPACE/scripts/studio-acceptance-frontend.patch"
+          test "$(git -C frontend write-tree)" = c8b22008d11feb95a6cc50fd55bd7e8ac1d5af86
       - name: Install browser and frontend dependencies
         run: |
           npm ci --prefix frontend --ignore-scripts --no-audit --no-fund

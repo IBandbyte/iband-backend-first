@@ -36,7 +36,7 @@ const authentication=createMovieMentorProductionAuthenticationComposition({env:{
 assert.equal(authentication.ready,true);
 function jwt(subject){
  const now=Math.floor(Date.now()/1000);
- const header=Buffer.from(JSON.stringify({alg:"RS256",typ:"JWT",kid:"isolated-key"})).toString("base64url");
+ const header=Buffer.from(JSON.stringify({alg:"RS256",typ:"JWT",cat:"cl_B7d4PD111AAA",kid:"isolated-key"})).toString("base64url");
  const payload=Buffer.from(JSON.stringify({sub:subject,iss:issuer,aud:audience,azp:party,sid:"isolated-replay-session",iat:now-10,nbf:now-10,exp:now+300})).toString("base64url");
  const input=`${header}.${payload}`;
  return `${input}.${crypto.sign("RSA-SHA256",Buffer.from(input),privateKey).toString("base64url")}`;

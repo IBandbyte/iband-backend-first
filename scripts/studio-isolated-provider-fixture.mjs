@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
-export async function startIsolatedProvider({observeInput,understandCreatorMessage}={}){
+import {guardFixtureProvider} from './studio-spend/fixture-admission.mjs';
+export async function startIsolatedProvider({observeInput,understandCreatorMessage,ledger,reviewExactEnvelope}={}){
    process.env.IBAND_AI_PROVIDER='openai';
    process.env.IBAND_AI_MODEL='gpt-isolated';
    process.env.IBAND_AI_API_KEY='isolated-only';
@@ -13,8 +14,8 @@ export async function startIsolatedProvider({observeInput,understandCreatorMessa
   const hold={arrived,barrier,schemaName};providerHold=hold;
   return {arrived:reached,isHeld:()=>held,release:()=>{held=false;if(providerHold===hold)providerHold=null;release()}};
  };
- const providerServer=http.createServer(async(req,res)=>{
-  let body="";for await(const chunk of req)body+=chunk;
+ const handler=async(req,res,gatedBody)=>{
+  let body=gatedBody??"";if(gatedBody===undefined)for await(const chunk of req)body+=chunk;
   providerRequests.push({path:req.url,method:req.method,idempotencyKey:req.headers["idempotency-key"]||null});
   let requestBody,input;
   try{
@@ -90,7 +91,8 @@ export async function startIsolatedProvider({observeInput,understandCreatorMessa
   }
   res.writeHead(503,{"content-type":"application/json"});
   res.end(JSON.stringify({error:{message:"Unimplemented isolated provider stage: "+String(requestBody?.text?.format?.name||"unknown"),type:"isolated_fixture_pending"}}));
- });
+ };
+ const providerServer=http.createServer(ledger?guardFixtureProvider(ledger,handler,{reviewExactEnvelope}):handler);
 
    await new Promise(resolve=>providerServer.listen(0,'127.0.0.1',resolve));
    process.env.IBAND_AI_BASE_URL='http://127.0.0.1:'+providerServer.address().port+'/v1/responses';

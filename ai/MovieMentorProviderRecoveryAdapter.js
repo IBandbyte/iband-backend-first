@@ -40,6 +40,11 @@ function retrievalUrl(baseUrl, externalEffectId) {
 }
 
 async function getJson(url, { key = "", timeoutMs = 30_000 } = {}) {
+  // The protected fixture has no historical provider retrieval endpoint.
+  if (process.env.STUDIO_ACCEPTANCE_PROVIDER_ENDPOINT !== undefined) {
+    fail("STUDIO_ACCEPTANCE_RECOVERY_TRANSPORT_DENIED",
+      "Historical provider retrieval is unavailable in controlled acceptance.", {retryable: false});
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {

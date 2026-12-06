@@ -173,7 +173,7 @@ try{
  const server=await new Promise(resolve=>{const s=app.listen(0,"127.0.0.1",()=>resolve(s));});
  try{
   const now=Math.floor(Date.now()/1000);
-  const header=Buffer.from(JSON.stringify({alg:"RS256",typ:"JWT",kid:"isolated-key"})).toString("base64url");
+  const header=Buffer.from(JSON.stringify({alg:"RS256",typ:"JWT",cat:"cl_B7d4PD111AAA",kid:"isolated-key"})).toString("base64url");
   const payload=Buffer.from(JSON.stringify({sub:principalId,iss:issuer,aud:audience,azp:party,sid:"isolated-positive",iat:now-10,nbf:now-10,exp:now+300})).toString("base64url");
   const signingInput=`${header}.${payload}`;
   const jwt=`${signingInput}.${crypto.sign("RSA-SHA256",Buffer.from(signingInput),privateKey).toString("base64url")}`;

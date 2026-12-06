@@ -2,9 +2,10 @@
 // One transaction owns canonical state, project scene and idempotent receipt.
 // This MUST NOT be wired into application main or production databases.
 import {createHash,randomUUID} from 'node:crypto';
+import {readPublishedStudioFilm, verifyStudioPublication} from './StudioFilmDevelopment.mjs';
 import {validateConversationSettlement} from './isolated-conversation-settlement-contract.mjs';
 const digest=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
-export function createPhysicalProvenanceFencedSceneSettlement({client,gate,projects,receipts,verifyMentorExecution=null,beforeConversationCommit=null}={}){
+export function createPhysicalProvenanceFencedSceneSettlement({client,gate,projects,receipts,verifyMentorExecution=null,verifyAbortedTurn=null,beforeConversationCommit=null}={}){
  if(!client||!gate||!projects||!receipts)throw Error('physical-settlement-dependencies-required');
  async function save({token,projectId,operationId,fence,expectedRevision,scene}={}){
   const ownerId=await gate.authenticateOwner(token);
@@ -158,7 +159,11 @@ export function createPhysicalProvenanceFencedSceneSettlement({client,gate,proje
   if(!vault)return {ok:false};
   const canonical=await gate.states.findOne({projectId,ownerId,revoked:false});
   if(!canonical||!Array.isArray(canonical.state?.content?.conversationMessages))return {ok:false};
-  if(!canonical.activeWriterFence&&!canonical.activeAdoptionGrant)return {ok:true,projectId,recovered:false};
+  if(!canonical.activeWriterFence&&!canonical.activeAdoptionGrant){
+   const replay=canonical.lastAbortedConversation&&await replayAbortedConversation({ownerId,projectId,selectionVaultId});
+   if(replay)return {ok:true,projectId,recovered:false,terminalResolution:replay};
+   return {ok:true,projectId,recovered:false};
+  }
   const prior=await receipts.findOne({projectId,ownerId,fence:canonical.activeWriterFence,revision:canonical.revision});
   if(!prior?.creatorTurnId||!prior.commitId)return {ok:false,reason:'unsettled-writer-held'};
   const pair=canonical.state.content.conversationMessages.slice(-2);
@@ -170,10 +175,43 @@ export function createPhysicalProvenanceFencedSceneSettlement({client,gate,proje
   if(!retired.ok)return {ok:false};
   return {ok:true,projectId,recovered:true,receipt};
  }
+ async function replayAbortedConversation({ownerId,projectId,selectionVaultId}){
+  if(!verifyAbortedTurn)return null;
+  const session=client.startSession();
+  try{return await session.withTransaction(async()=>{
+   const canonical=await gate.states.findOne({projectId,ownerId,revoked:false,strictCanonicalConversation:true},{session});
+   const marker=canonical?.lastAbortedConversation,resolution=marker?.resolution;
+   if(!marker?.fence||!marker.executionId||!marker.reservationId||canonical.activeWriterFence||canonical.activeAdoptionGrant||
+      marker.selectionVaultId!==selectionVaultId||marker.ownershipRevision!==canonical.ownershipRevision||
+      resolution?.revision!==canonical.revision||resolution.projectId!==projectId||resolution.outcome!=='aborted')return null;
+   const vault=await gate.states.findOne({projectId:selectionVaultId,ownerId,revoked:false,revision:marker.selectionRevision,
+    'state.content.activeProjectId':projectId},{session});
+   const admission=await gate.admissions.findOne({ownerId,projectId,fence:marker.fence,revision:canonical.revision,
+    ownershipRevision:canonical.ownershipRevision,status:'retired',retirementReason:'durable-unclaimed-execution-abort',
+    terminalAbortDigest:digest(marker)},{session});
+   if(!vault||!admission||resolution.operationId!==admission.operationId+':'+resolution.creatorTurnId)return null;
+   const project=await projects.findOne({_id:projectId,ownerId},{session});
+   if(!await verifyStudioPublication({gate,canonical:vault,session})||
+      !await readPublishedStudioFilm({gate,project,canonical,session})||
+      await hasPublishedTurn({projectId,creatorTurnId:resolution.creatorTurnId,project,session}))return null;
+   return await verifyAbortedTurn({...marker,ownerId,projectId,revision:canonical.revision},session)?resolution:null;
+  },{readConcern:{level:'snapshot'},writeConcern:{w:'majority'}})}finally{await session.endSession()}
+ }
+ async function hasPublishedTurn({projectId,creatorTurnId,project,session}){
+  return project.state.conversationMessages.some(message=>message.id===creatorTurnId||
+   message.id==='mentor-'+creatorTurnId||message.metadata?.backendMetadata?.creatorTurnId===creatorTurnId)||
+   Boolean(await receipts.findOne({projectId,creatorTurnId},{session}));
+ }
  // Explicit cancellation, not automatic reload recovery. The transaction
  // serializes with settlement on both the selection and canonical state rows.
  // A committed or changed writer is never cancelled.
- async function cancelUncommittedConversation({token,selectionVaultId,projectId,expectedRevision,expectedSelectionRevision,confirmCancellation}={}){
+ async function cancelUncommittedConversation(input){
+  return retireUncommittedConversation(input);
+ }
+ async function retireAbortedConversation(input,binding,ownershipRevision,{executionId,reservationId}){
+  return retireUncommittedConversation({...input,confirmCancellation:true},{binding,ownershipRevision,executionId,reservationId});
+ }
+ async function retireUncommittedConversation({token,selectionVaultId,projectId,expectedRevision,expectedSelectionRevision,confirmCancellation}={},abort=null){
   const ownerId=await gate.authenticateOwner(token);
   if(!ownerId||!selectionVaultId||!projectId||confirmCancellation!==true||!Number.isSafeInteger(expectedRevision)||!Number.isSafeInteger(expectedSelectionRevision))return {ok:false};
   const session=client.startSession();
@@ -184,17 +222,37 @@ export function createPhysicalProvenanceFencedSceneSettlement({client,gate,proje
    if(!vault||!canonical||!project||!canonical.activeWriterFence||!canonical.activeAdoptionGrant||!Array.isArray(project.state?.conversationMessages)||digest(canonical.state.content)!==digest(project.state))return {ok:false};
    const admission=await gate.admissions.findOne({projectId,ownerId,fence:canonical.activeWriterFence,grantId:canonical.activeAdoptionGrant,ownershipRevision:canonical.ownershipRevision,revision:expectedRevision,status:'admitted'},{session});
    if(!admission||admission.stateDigest!==digest(canonical.state)||await receipts.findOne({projectId,ownerId,fence:admission.fence},{session}))return {ok:false};
-   if(canonical.strictCanonicalConversation===true&&canonical.nativeExecutionBoundWriterFence===admission.fence)return {ok:false};
+   const bound=canonical.strictCanonicalConversation===true&&canonical.nativeExecutionBoundWriterFence===admission.fence;
+   let terminal;
+   if(abort){
+    const {binding,ownershipRevision,executionId,reservationId}=abort;
+    if(!bound||binding.ownerId!==ownerId||binding.projectId!==projectId||binding.selectionVaultId!==selectionVaultId||
+       binding.fence!==admission.fence||binding.expectedRevision!==expectedRevision||
+       binding.operationId!==admission.operationId+':'+binding.creatorTurnId||canonical.ownershipRevision!==ownershipRevision||
+       !await verifyStudioPublication({gate,canonical:vault,session}))return {ok:false};
+    const resolution={outcome:'aborted',projectId,revision:expectedRevision,operationId:binding.operationId,
+     creatorTurnId:binding.creatorTurnId,creatorText:binding.creatorText};
+    terminal={selectionVaultId,selectionRevision:vault.revision,ownershipRevision,fence:admission.fence,executionId,reservationId,resolution};
+    if(!verifyAbortedTurn||await hasPublishedTurn({projectId,creatorTurnId:resolution.creatorTurnId,project,session})||
+       !await verifyAbortedTurn({...terminal,ownerId,projectId,revision:expectedRevision},session))return {ok:false};
+   }else if(bound)return {ok:false};
    const records=await gate.ledger.find({projectId,ownerId,ownershipRevision:canonical.ownershipRevision},{session}).sort({revision:1}).toArray(),outbox=canonical.state.durablePublicationOutbox;
    if(!Array.isArray(outbox)||!records.length||records.length!==outbox.length||records.some((r,i)=>digest(r.entry)!==digest(outbox[i]))||records.at(-1).stateDigest!==digest(canonical.state)||records.at(-1).fullOutboxDigest!==digest(outbox))return {ok:false};
    const lock=await gate.states.updateOne({_id:vault._id,revision:expectedSelectionRevision,revoked:false,'state.content.activeProjectId':projectId},{$inc:{conversationSelectionFence:1}},{session});
-   const clear=await gate.states.updateOne({_id:canonical._id,revision:expectedRevision,activeWriterFence:admission.fence,activeAdoptionGrant:admission.grantId,revoked:false},{$unset:{activeWriterFence:'',activeAdoptionGrant:''}},{session});
-   const retired=await gate.admissions.updateOne({_id:admission._id,status:'admitted'},{$set:{status:'retired',retirementReason:'explicit-uncommitted-conversation-cancellation'}},{session});
+   const update={$unset:{activeWriterFence:'',activeAdoptionGrant:''}};
+   if(terminal){
+    update.$unset.nativeExecutionBoundWriterFence='';
+    update.$set={lastAbortedConversation:terminal};
+   }
+   const clear=await gate.states.updateOne({_id:canonical._id,revision:expectedRevision,activeWriterFence:admission.fence,activeAdoptionGrant:admission.grantId,revoked:false},update,{session});
+   const retirementReason=terminal?'durable-unclaimed-execution-abort':'explicit-uncommitted-conversation-cancellation';
+   const retired=await gate.admissions.updateOne({_id:admission._id,status:'admitted'},{$set:{status:'retired',retirementReason,...(terminal?{terminalAbortDigest:digest(terminal)}:{})}},{session});
    if(lock.modifiedCount!==1||clear.modifiedCount!==1||retired.modifiedCount!==1)throw Error('uncommitted-cancellation-race');
+   if(terminal)return {ok:true,projectId,recovered:false,terminalResolution:terminal.resolution};
    return {ok:true,projectId,revision:expectedRevision,cancelled:true};
   },{readConcern:{level:'snapshot'},writeConcern:{w:'majority'}})}
   catch(e){if(e?.code===112||e?.code===11000||e?.hasErrorLabel?.('TransientTransactionError'))return {ok:false};throw e}
   finally{await session.endSession()}
  }
- return Object.freeze({save,readCommitted,settleConversation,readConversationReceipt,retireConversationWriter,recoverInterruptedConversation,cancelUncommittedConversation});
+ return Object.freeze({save,readCommitted,settleConversation,readConversationReceipt,retireConversationWriter,recoverInterruptedConversation,cancelUncommittedConversation,retireAbortedConversation});
 }

@@ -213,7 +213,7 @@ try{
   'const issuer="https://isolated-clerk.example.test",audience="isolated-movie-mentor",party="https://isolated-app.example.test";',
   'const authentication=createMovieMentorProductionAuthenticationComposition({env:{MOVIE_MENTOR_CLERK_JWT_KEY:publicKey.export({type:"spki",format:"pem"}),MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON:JSON.stringify([party]),MOVIE_MENTOR_CLERK_ISSUER:issuer,MOVIE_MENTOR_AUDIENCE:audience}});',
   'const now=Math.floor(Date.now()/1000);',
-  'const header=Buffer.from(JSON.stringify({alg:"RS256",typ:"JWT",kid:"isolated-key"})).toString("base64url");',
+  'const header=Buffer.from(JSON.stringify({alg:"RS256",typ:"JWT",cat:"cl_B7d4PD111AAA",kid:"isolated-key"})).toString("base64url");',
   'const payload=Buffer.from(JSON.stringify({sub:execution.principalId,iss:issuer,aud:audience,azp:party,sid:"isolated-recovery",iat:now-10,nbf:now-10,exp:now+300})).toString("base64url");',
   'const input=header+"."+payload;',
   'const jwt=input+"."+crypto.sign("RSA-SHA256",Buffer.from(input),privateKey).toString("base64url");',

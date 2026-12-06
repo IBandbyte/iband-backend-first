@@ -1,0 +1,156 @@
+diff --git a/scripts/verify-movie-mentor-recovery-locked-commit.mjs b/scripts/verify-movie-mentor-recovery-locked-commit.mjs
+index 572869ea63152ed4b24b2e7e82f8504aae5a6866..1d0e0cda200d353b896731c757780d44796b8bce 100644
+--- a/scripts/verify-movie-mentor-recovery-locked-commit.mjs
++++ b/scripts/verify-movie-mentor-recovery-locked-commit.mjs
+@@ -1,6 +1,6 @@
+ import assert from "node:assert/strict";
+ import {commitMovieMentorRecoveryWithLock} from "../src/components/studio/mentor/MovieMentorRecoveryLockedCommit.js";
+-const recovered={project:{id:"film-a",creatorType:"video",metadata:{creatorMode:"ai-movie"}},revision:9,creatorStateGeneration:9};
++const recovered={project:{id:"film-a",creatorType:"video",metadata:{creatorMode:"ai-movie"}},revision:9,creatorStateGeneration:9,conversationMessages:[],sessionHandoffs:[]};
+ const initial={projects:[],conversations:[],journey:{}};
+ let stored=structuredClone(initial),commits=0;
+ const locks={request:async(_name,_options,callback)=>callback({name:"movie-mentor-recovery"})};
+diff --git a/scripts/verify-movie-mentor-studio-project-recovery-overlap.mjs b/scripts/verify-movie-mentor-studio-project-recovery-overlap.mjs
+index a62453f5673c49c58c6471fdf5b903ac7a75cc67..2370ac431b44031850204bb79ca145d3d7b5561f 100644
+--- a/scripts/verify-movie-mentor-studio-project-recovery-overlap.mjs
++++ b/scripts/verify-movie-mentor-studio-project-recovery-overlap.mjs
+@@ -20,7 +20,7 @@ let collisionEntered = false;
+ let creationDenied = false;
+ let created = null;
+ const locks = {request: async (_name, _options, callback) => callback({name:"shared-writer-lock"})};
+-const recovered = {project:{id:"film-a",creatorType:"video",metadata:{creatorMode:"ai-movie"}},revision:9,creatorStateGeneration:9};
++const recovered = {project:{id:"film-a",creatorType:"video",metadata:{creatorMode:"ai-movie"}},revision:9,creatorStateGeneration:9,conversationMessages:[],sessionHandoffs:[]};
+ const result = await commitMovieMentorRecoveryWithLock({
+   projectId:"film-a", recovered, locks,
+   readLocalState: () => JSON.parse(JSON.stringify(eligible)),
+@@ -34,8 +34,10 @@ const result = await commitMovieMentorRecoveryWithLock({
+ assert.equal(collisionEntered,true,`RED: Studio overlap collision was not reached (recovery reason: ${result.reason}).`);
+ assert.equal(creationDenied,true,"RED: real studio ensureProject bypassed recovery's exclusive writer authority.");
+ assert.equal(created,null,"RED: studio reported successful project creation while recovery owned authority.");
+-assert.equal(result.allowed,true,"Recovery must remain authorized.");
++assert.equal(result.allowed,true,`Recovery must remain authorized (reason: ${result.reason}).`);
+ const persisted = JSON.parse(storage.getItem("iband.creator-memory"));
++assert.deepEqual(persisted.projects,[recovered.project]);
++assert.equal(persisted.journey.activeProjectId,recovered.project.id);
+ assert.equal((persisted.projects || []).some(project => project.title === "Unauthorized overlapping film"),false,
+   "Overlapping studio project must not survive recovery.");
+ console.log("GREEN: real studio project creation is fenced during recovery.");
+diff --git a/scripts/verify-studio-terminal-turn-recovery.mjs b/scripts/verify-studio-terminal-turn-recovery.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..fd6f6932443bb813ddf1b811341bcf0218b6c010
+--- /dev/null
++++ b/scripts/verify-studio-terminal-turn-recovery.mjs
+@@ -0,0 +1,45 @@
++import assert from 'node:assert/strict';
++import {createApplicationOwnedStudioServices} from '../src/components/studio/mentor/authority/isolated-application-owned-studio-service-composition.mjs';
++
++const projectId='film', selectionVaultId='vault', creatorTurnId='aborted-turn';
++const terminalResolution={outcome:'aborted',projectId,revision:4,operationId:'admission:'+creatorTurnId,
++ creatorTurnId,creatorText:'Keep this draft'};
++const conversationMessages=[
++ {id:'prior',role:'creator',text:'Prior creator'},
++ {id:'mentor-prior',role:'mentor',text:'Prior mentor',metadata:{backendMetadata:{creatorTurnId:'prior'}}}
++];
++let resolution=terminalResolution, selectionRevision=2, changeSelection=false, changeIdentity=false, token='owner';
++const app=createApplicationOwnedStudioServices({
++ getToken:()=>token,selectionVaultId,readLocalBytes:()=>'untouched',
++ transport:async ({path})=>{
++  if(path==='/studio/selection-read')
++   return {ok:true,projectId:selectionVaultId,activeProjectId:projectId,revision:selectionRevision};
++  if(path==='/studio/native-conversation-recover'){
++   if(changeSelection)selectionRevision++;
++   return {ok:true,projectId,recovered:false,terminalResolution:resolution};
++  }
++  if(path==='/studio/read'){
++   if(changeIdentity)token='different-owner';
++   return {ok:true,projectId,revision:4,state:{scenes:[],conversationMessages}};
++  }
++  assert.fail('Recovery must not request a write: '+path);
++ }
++});
++const recover=()=>app.resumeNativeConversation({projectId});
++const result=await recover();
++assert.equal(result.ok,true,JSON.stringify(result));
++assert.equal(result.view.writable,false);
++assert.deepEqual(result.terminalResolution,terminalResolution);
++assert.deepEqual(result.view.conversationMessages,conversationMessages);
++for(const change of [{projectId:'different'},{revision:3},{creatorTurnId:'prior',operationId:'admission:prior'},
++ {outcome:'pending'},{operationId:'admission:wrong-turn'},{creatorText:''}]){
++ resolution={...terminalResolution,...change};
++ assert.equal((await recover()).ok,false);
++}
++resolution=terminalResolution;
++changeSelection=true;
++assert.equal((await recover()).ok,false);
++changeSelection=false;
++changeIdentity=true;
++assert.equal((await recover()).ok,false);
++console.log('GREEN STUDIO_TERMINAL_ABORT_TRANSPORT verifies selection, draft identity and read-only conversation');
+diff --git a/src/components/studio/mentor/authority/CanonicalCreatorWorkspace.jsx b/src/components/studio/mentor/authority/CanonicalCreatorWorkspace.jsx
+index 9c7354644a72913305f7b50440da2e72daed60ad..97435c142c3dc67cb31ad0fb6bc6fee6030fd155 100644
+--- a/src/components/studio/mentor/authority/CanonicalCreatorWorkspace.jsx
++++ b/src/components/studio/mentor/authority/CanonicalCreatorWorkspace.jsx
+@@ -58,7 +58,16 @@ export default function CanonicalCreatorWorkspace({services}){
+  const [creatorSessionId]=useState(()=>globalThis.crypto.randomUUID());
+  const uuid=()=>globalThis.crypto.randomUUID();
+  const context=()=>services.recoveryServices();
+- const show=result=>{if(result?.ok!==true)throw Error(result?.reason||'server-authority-denied');setView(result.view||null);if(result.view?.projectId)setTarget(result.view.projectId);setNotice('Server authority verified');};
++ const show=result=>{
++  if(result?.ok!==true)throw Error(result?.reason||'server-authority-denied');
++  setView(result.view||null);
++  if(result.view?.projectId)setTarget(result.view.projectId);
++  if(result.terminalResolution){
++   const {projectId,creatorText}=result.terminalResolution;
++   setDrafts(current=>current[projectId]?.trim()?current:{...current,[projectId]:creatorText});
++   setNotice('The turn ended before generation. Your draft is ready to send.');
++  }else setNotice('Server authority verified');
++ };
+  async function refreshSaved(epoch){
+   const sequence=++discoverySequence.current;
+   try{const result=verifySavedFilmDiscovery(await services.studioServices.request('/studio/owned-films',{}));if(epoch!==lifetime.current||sequence!==discoverySequence.current)return null;setSaved(result);setSavedNotice(result.films.length?'':'No saved movies yet.');return result;}
+@@ -100,7 +109,7 @@ export default function CanonicalCreatorWorkspace({services}){
+      if(containsCreatorTurn(result.view,attempt)){
+       setDrafts(current=>({...current,[projectId]:''}));
+       setNotice('Conversation saved.');
+-     }else setNotice('Film recovered. Your draft is ready to send.');
++     }else if(!result.terminalResolution)setNotice('Film recovered. Your draft is ready to send.');
+     }
+    }
+    return true;
+diff --git a/src/components/studio/mentor/authority/isolated-application-owned-studio-service-composition.mjs b/src/components/studio/mentor/authority/isolated-application-owned-studio-service-composition.mjs
+index ffaad17e8e461eb209785355e87ea90b0ca5819e..b05223e5b08cb4cc91f8cf847c76b380ce649834 100644
+--- a/src/components/studio/mentor/authority/isolated-application-owned-studio-service-composition.mjs
++++ b/src/components/studio/mentor/authority/isolated-application-owned-studio-service-composition.mjs
+@@ -105,7 +105,7 @@ export function createApplicationOwnedStudioServices({
+   return {...result,pending:true};
+  }
+  // A newly authenticated session supplies no old turn, fence or operation ID.
+- // The server reconstructs the committed writer from its own durable records.
++ // The server reconstructs terminal turns from its own durable records.
+  async function resumeNativeConversation({projectId}={}){
+   try{
+    const token=snapshotToken(),bytes=readLocalBytes(),epoch=creationEpoch;
+@@ -116,8 +116,22 @@ export function createApplicationOwnedStudioServices({
+    const after=await readSelected({token,projectId:selectionVaultId});
+    if(after?.ok!==true||after.activeProjectId!==projectId||after.revision!==selected.revision)return {ok:false,reason:'selection-changed'};
+    const reopened=await applicationSecondFilm.reopen({token,selectionVaultId,projectId});
+-   if(epoch!==creationEpoch||!reopened.ok||reopened.view?.projectId!==projectId||reopened.view?.writable!==false||!Array.isArray(reopened.view.conversationMessages))return {ok:false,reason:'native-recovery-unverified'};
++   if(epoch!==creationEpoch||snapshotToken()!==token||readLocalBytes()!==bytes||!reopened.ok||
++      reopened.view?.projectId!==projectId||reopened.view.selectionRevision!==selected.revision||
++      reopened.view.writable!==false||!Array.isArray(reopened.view.conversationMessages))return {ok:false,reason:'native-recovery-unverified'};
+    if(result.recovered&&(!result.receipt?.serverCommitId||result.receipt.committedRevision!==reopened.view.projectRevision))return {ok:false,reason:'interrupted-receipt-unverified'};
++   if(result.terminalResolution!==undefined){
++    const resolution=result.terminalResolution;
++    if(resolution?.outcome!=='aborted'||result.recovered!==false||result.receipt!==undefined||
++       resolution.projectId!==projectId||resolution.revision!==reopened.view.projectRevision||
++       typeof resolution.creatorTurnId!=='string'||!resolution.creatorTurnId.trim()||
++       typeof resolution.operationId!=='string'||!resolution.operationId.endsWith(':'+resolution.creatorTurnId)||
++       typeof resolution.creatorText!=='string'||!resolution.creatorText.trim()||
++       reopened.view.conversationMessages.some(message=>message.id===resolution.creatorTurnId||
++        message.id==='mentor-'+resolution.creatorTurnId||
++        message.metadata?.backendMetadata?.creatorTurnId===resolution.creatorTurnId))return {ok:false,reason:'terminal-resolution-unverified'};
++    return {ok:true,view:reopened.view,recovered:false,terminalResolution:resolution};
++   }
+    return {ok:true,view:reopened.view,recovered:result.recovered,receipt:result.receipt};
+   }catch{return {ok:false,reason:'interrupted-recovery-unavailable'}}
+  }

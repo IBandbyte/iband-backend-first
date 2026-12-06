@@ -9,7 +9,7 @@ assert.equal(composition.ready,true);
 assert.equal(isMovieMentorProductionAuthenticationOwnerProof(composition,composition.getStatus()),true);
 const b64=value=>Buffer.from(JSON.stringify(value)).toString("base64url");
 const now=Math.floor(Date.now()/1000);
-function token(payload){const body=b64({alg:"RS256",typ:"JWT"})+"."+b64(payload);return body+"."+sign("RSA-SHA256",Buffer.from(body),privateKey).toString("base64url");}
+function token(payload){const body=b64({alg:"RS256",typ:"JWT",cat:"cl_B7d4PD111AAA"})+"."+b64(payload);return body+"."+sign("RSA-SHA256",Buffer.from(body),privateKey).toString("base64url");}
 const claims={sub:"isolated-creator-01",iss:issuer,aud:audience,azp:party,sid:"isolated-session-01",iat:now,nbf:now-1,exp:now+600};
 const credential=token(claims);
 const result=await composition.verifyCredential({credential,expectedIssuer:issuer,expectedAudience:audience});

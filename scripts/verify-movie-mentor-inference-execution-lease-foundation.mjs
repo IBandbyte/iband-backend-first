@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { createMovieMentorInferenceExecutionLeaseAuthority } from "../ai/MovieMentorInferenceExecutionLeaseAuthority.js";
 
+import { MOVIE_MENTOR_INFERENCE_EXECUTION_MONGO_STORE_SCHEMA as currentSchema } from "../ai/MovieMentorInferenceExecutionMongoStore.js";
+
 let clock = new Date("2030-01-01T00:00:00.000Z");
 let durable = null;
 let id = 0;
@@ -15,14 +17,14 @@ const store = {
   },
   async createExecution(next) {
     if (durable) return null;
-    durable = clone(next);
+    durable = { schema: currentSchema, ...clone(next) };
     if (loseCreateAck) { loseCreateAck = false; throw Object.assign(new Error("create ACK lost"), { code: "ACK_LOST" }); }
     return clone(durable);
   },
   async replaceExecution(next, expected = {}) {
     if (!durable || durable.executionId !== next.executionId || durable.phase !== expected.expectedPhase || durable.leaseGeneration !== expected.expectedLeaseGeneration || durable.leaseReference !== expected.expectedLeaseReference) return null;
     if (expected.expectedLeaseExpiresAt && durable.leaseExpiresAt !== expected.expectedLeaseExpiresAt) return null;
-    durable = clone(next);
+    durable = { ...clone(next), schema: durable.schema };
     if (loseReplaceAck) { loseReplaceAck = false; throw Object.assign(new Error("replace ACK lost"), { code: "ACK_LOST" }); }
     return clone(durable);
   },
@@ -112,7 +114,7 @@ let raceRecord = null;
 const raceStore = {
   async readExecution(){return null;},
   async readExecutionByCreatorTurn(){return clone(raceRecord);},
-  async createExecution(next){raceRecord={...clone(next),executionId:"execution-race-winner",phase:"quarantined",quarantinedFromPhase:"settled",quarantineReason:"race-revoked"};throw Object.assign(new Error("duplicate creator turn"),{code:11000});},
+  async createExecution(next){raceRecord={schema:currentSchema,...clone(next),executionId:"execution-race-winner",phase:"quarantined",quarantinedFromPhase:"settled",quarantineReason:"race-revoked"};throw Object.assign(new Error("duplicate creator turn"),{code:11000});},
   async replaceExecution(){throw new Error("revoked race must never replace execution");},
   async claimProviderCall(){throw new Error("revoked race must never claim provider call");},
 };

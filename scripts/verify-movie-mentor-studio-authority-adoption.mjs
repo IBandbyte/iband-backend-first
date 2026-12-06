@@ -4,6 +4,9 @@ import express from 'express';
 import {startIsolatedProvider} from './studio-isolated-provider-fixture.mjs';
 import {MOVIE_MENTOR_INFERENCE_EXECUTION_REQUIRED_UNIQUE_INDEXES as EXECUTION_REQUIRED} from '../ai/MovieMentorInferenceExecutionPhysicalAuthority.js';
 import {MOVIE_MENTOR_INFERENCE_SETTLEMENT_REQUIRED_UNIQUE_INDEXES as SETTLEMENT_REQUIRED} from '../ai/MovieMentorInferenceSettlementPhysicalAuthority.js';
+import {createMovieMentorProductionInferenceSpendComposition} from '../ai/MovieMentorProductionInferenceSpendComposition.js';
+import {createMovieMentorProductionInferenceExecutionComposition} from '../ai/MovieMentorProductionInferenceExecutionComposition.js';
+import {createMovieMentorProductionInferenceSettlementComposition} from '../ai/MovieMentorProductionInferenceSettlementComposition.js';
 import {buildRequestDigest} from '../ai/MovieMentorTurnRuntime.js';
 import {createPhysicalProvenanceFencedSceneSettlement} from '../ai/studio-authority/isolated-physical-provenance-fenced-scene-settlement.mjs';
 import {generateKeyPairSync,sign} from 'node:crypto';
@@ -241,5 +244,94 @@ try{
   assert.equal(await db.collection('studio_conversation_receipts').countDocuments({projectId:filmB}),2);
   assert.equal((await fresh.gate.states.findOne({projectId:filmB})).activeWriterFence,undefined);
   console.log('GREEN APPLICATION_STUDIO_UNPUBLISHED_SETTLED_EXECUTION_RECOVERY_EXACTLY_ONCE');
+  const beforeAbort=await db.collection('projects').findOne({_id:filmB});
+  const abortGrant=await fresh.provenance.issue({token:creator,projectId:filmB,revision:beforeAbort.revision});
+  const abortWriter=await fresh.gate.admit({token:creator,projectId:filmB,grantId:abortGrant.grantId,operationId:'aborted-writer',revision:beforeAbort.revision});
+  assert.equal(abortWriter.acquired,true);
+  const draft={id:'turn-aborted',role:'creator',text:'Keep my alternate opening'};
+  const abortInput={...pending,creatorTurnId:draft.id,creatorMessage:draft,operationId:'aborted-writer:'+draft.id,
+   expectedRevision:beforeAbort.revision,fence:abortWriter.fence,requestDigest:buildRequestDigest({creatorMessage:draft.text,projectId:filmB,options:{}})};
+  assert.equal((await fresh.bindCreatorTurn(abortInput)).ok,true);
+  const recoveryInput={projectId:filmB,selectionVaultId:vault.vaultId};
+  assert.deepEqual((await call('native-conversation-recover',recoveryInput)).body,{ok:false,reason:'unsettled-writer-held'});
+  const selectionBeforeAbort=(await call('selection-read',{projectId:vault.vaultId})).body;
+  const principalId='film-owner';
+  await entitlements.updateOne({principalId},{$inc:{remainingUnits:1,entitlementRevision:1}});
+  const beforeReservation=await entitlements.findOne({principalId});
+  const spend=createMovieMentorProductionInferenceSpendComposition().authority;
+  const reservation=await spend.reserveTurn({serverAuthority:{authenticated:true,projectAuthorized:true,principalId,projectId:filmB},
+   projectId:filmB});
+  const execution=createMovieMentorProductionInferenceExecutionComposition().authority;
+  const opened=await execution.openExecution({creatorTurnId:draft.id,principalId,projectId:filmB,reservationId:reservation.reservationId,
+   requestDigest:abortInput.requestDigest,ownerId:'abort-fixture',maxProviderCalls:1,
+   assertCurrentCreationAuthority:async next=>({...next,authorized:true,currentOwnershipVerified:true,transition:'execution-creation'})});
+  assert.equal(opened.created,true);
+  assert.deepEqual((await call('native-conversation-recover',recoveryInput)).body,{ok:false,reason:'unsettled-writer-held'});
+  const release=await createMovieMentorProductionInferenceSettlementComposition().authority.releaseUnclaimed({executionId:opened.executionId});
+  assert.equal(release.authorized,true);assert.equal(release.released,true);
+  const afterRelease=await entitlements.findOne({principalId});
+  for(const field of ['remainingUnits','reservedUnits','consumedUnits'])assert.equal(afterRelease[field],beforeReservation[field]);
+  assert.equal((await call('native-conversation-recover',recoveryInput,other)).body.ok,false);
+  const expectedResolution={ok:true,projectId:filmB,recovered:false,terminalResolution:{
+   outcome:'aborted',projectId:filmB,revision:beforeAbort.revision,operationId:abortInput.operationId,
+   creatorTurnId:draft.id,creatorText:draft.text}};
+  const responses=await Promise.all([call('native-conversation-recover',recoveryInput),call('native-conversation-recover',recoveryInput)]);
+  for(const response of responses)assert.deepEqual(response.body,expectedResolution);
+  assert.deepEqual((await call('native-conversation-recover',recoveryInput)).body,expectedResolution);
+  assert.deepEqual((await call('selection-read',{projectId:vault.vaultId})).body,selectionBeforeAbort);
+  assert.deepEqual(await db.collection('projects').findOne({_id:filmB}),beforeAbort);
+  assert.deepEqual(await entitlements.findOne({principalId}),afterRelease);
+  assert.equal(await db.collection('studio_conversation_receipts').countDocuments({projectId:filmB}),2);
+  assert.equal((await fresh.gate.states.findOne({projectId:filmB})).activeWriterFence,undefined);
+  assert.equal(providerRequests.length,10);
+  console.log('GREEN APPLICATION_STUDIO_HTTP_DURABLE_ABORT_RETIREMENT_AND_REPLAY');
+  const stateBeforeTamper=await fresh.gate.states.findOne({projectId:filmB});
+  const noDraft=async()=>{
+   const response=await call('native-conversation-recover',recoveryInput);
+   assert.equal(response.body.terminalResolution,undefined,JSON.stringify(response.body));
+  };
+  async function challenge(collection,query,change){
+   const original=await collection.findOne(query);
+   assert.ok(original);
+   try{await collection.updateOne(query,{$set:change});await noDraft();}
+   finally{await collection.replaceOne({_id:original._id},original);}
+  }
+  const stateQuery={_id:stateBeforeTamper._id};
+  await challenge(fresh.gate.states,stateQuery,{'lastAbortedConversation.resolution.creatorText':'Forged draft'});
+  await challenge(fresh.gate.states,stateQuery,{'lastAbortedConversation.resolution.creatorTurnId':'forged-identity'});
+  const bindingQuery={projectId:filmB,creatorTurnId:draft.id};
+  await challenge(bound,bindingQuery,{creatorText:'Forged persisted creator text'});
+  await challenge(bound,bindingQuery,{requestDigest:'0'.repeat(64)});
+  await challenge(bound,bindingQuery,{operationId:'forged-operation'});
+  await challenge(bound,bindingQuery,{selectionVaultId:'foreign-vault'});
+  const ownerships=db.collection('movie_mentor_project_ownership');
+  await challenge(ownerships,{projectId:filmB},{ownershipRevision:999});
+  await challenge(fresh.gate.admissions,{projectId:filmB,operationId:'aborted-writer'},{fence:'different-fence'});
+  const executions=db.collection('movie_mentor_inference_execution'), executionQuery={executionId:opened.executionId};
+  await challenge(executions,executionQuery,{reservationId:'wrong-reservation'});
+  await challenge(executions,executionQuery,{executionId:'wrong-execution'});
+  await challenge(executions,executionQuery,{principalId:'foreign-owner'});
+  await challenge(executions,executionQuery,{projectId:filmA});
+  await challenge(executions,executionQuery,{providerCallsClaimed:1});
+  for(const phase of ['active','quarantined','settled'])await challenge(executions,executionQuery,{phase});
+  await challenge(db.collection('movie_mentor_inference_spend_reservation'),{reservationId:reservation.reservationId},{status:'reserved'});
+  const [switched,overlap]=await Promise.all([
+   call('selection-change',{projectId:vault.vaultId,expectedRevision:selectionBeforeAbort.revision,operationId:'abort-switch-away',nextActiveProjectId:filmA}),
+   call('native-conversation-recover',recoveryInput)
+  ]);
+  assert.equal(switched.body.ok,true);
+  // Recovery may linearize before selection changes. After the change the old draft must be suppressed.
+  if(overlap.body.terminalResolution)assert.deepEqual(overlap.body,expectedResolution);
+
+  await noDraft();
+  const currentSelection=(await call('selection-read',{projectId:vault.vaultId})).body;
+  assert.equal((await call('selection-change',{projectId:vault.vaultId,expectedRevision:currentSelection.revision,operationId:'abort-switch-back',nextActiveProjectId:filmB})).body.ok,true);
+  await noDraft();
+  assert.deepEqual(await db.collection('projects').findOne({_id:filmB}),beforeAbort);
+  assert.deepEqual(await entitlements.findOne({principalId}),afterRelease);
+  assert.equal(providerRequests.length,10);
+  console.log('GREEN APPLICATION_STUDIO_DURABLE_ABORT_REPLAY_DENIES_TAMPER_AND_STALE_SELECTION');
+
+
  }finally{if(server)await new Promise(resolve=>server.close(resolve));await new Promise(resolve=>providerServer.close(resolve))}
 }finally{await mongoose.disconnect()}

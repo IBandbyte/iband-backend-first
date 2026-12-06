@@ -1,5 +1,6 @@
 import {readPublishedStudioFilm, verifyStudioPublication} from './StudioFilmDevelopment.mjs';
 import {createHash} from 'node:crypto';
+import {hasDurableUnclaimedAbort} from '../MovieMentorInferenceSettlementMongoStore.js';
 import {buildRequestDigest} from '../MovieMentorTurnRuntime.js';
 import {createPhysicalProvenanceFencedSceneSettlement} from './isolated-physical-provenance-fenced-scene-settlement.mjs';
 const canonicalize=x=>x===null||typeof x!=='object'?x:Array.isArray(x)?x.map(canonicalize):Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonicalize(x[k])]));
@@ -10,7 +11,25 @@ export async function createStudioCanonicalPublication({client,db,gate,projects,
  await bindings.createIndex({ownerId:1,projectId:1,fence:1},{unique:true});
  await receipts.createIndex({projectId:1,operationId:1},{unique:true});
  await receipts.createIndex({projectId:1,creatorTurnId:1},{unique:true});
+ const executions=db.collection('movie_mentor_inference_execution');
+ const reservations=db.collection('movie_mentor_inference_spend_reservation');
+ const ownerships=db.collection('movie_mentor_project_ownership');
  const deny=()=>({ok:false});
+
+ // Both initial retirement and replay verify the same source rows in the Studio transaction.
+ async function verifyAbortedTurn({ownerId,projectId,selectionVaultId,ownershipRevision,fence,revision,executionId,reservationId,resolution},session){
+  const binding=await bindings.findOne({ownerId,projectId,selectionVaultId,fence,expectedRevision:revision,
+   creatorTurnId:resolution.creatorTurnId,operationId:resolution.operationId},{session});
+  if(!binding||binding.creatorText!==resolution.creatorText||
+     binding.requestDigest!==buildRequestDigest({creatorMessage:binding.creatorText,projectId,options:{}}))return false;
+  const owner=await ownerships.findOne({projectId,ownerPrincipalId:ownerId,ownershipRevision,status:'active'},{session});
+  if(!owner)return false;
+  const row=await executions.findOne({executionId,reservationId,principalId:ownerId,projectId,
+   creatorTurnId:binding.creatorTurnId,requestDigest:binding.requestDigest},{session});
+  if(!row||row.abortReason!=='unclaimed-reservation-released')return false;
+  const reservation=await reservations.findOne({reservationId},{session});
+  return hasDurableUnclaimedAbort(row,reservation)&&reservation.settlementReason==='execution-aborted-before-provider-claim';
+ }
  async function bind({token,projectId,selectionVaultId,operationId,creatorTurnId,expectedRevision,fence,creatorMessage,requestDigest,...extra}={}){
   const subject=await gate.authenticateOwner(token);
   if(!subject||![projectId,selectionVaultId,operationId,fence,creatorTurnId].every(x=>typeof x==='string'&&x.trim()===x&&x.length)||!Number.isSafeInteger(expectedRevision)||creatorMessage?.id!==creatorTurnId||creatorMessage.role!=='creator'||typeof creatorMessage.text!=='string'||!creatorMessage.text.trim()||creatorMessage.text!==creatorMessage.text.trim()||Object.hasOwn(extra,'mentorMessage'))return deny();
@@ -39,7 +58,7 @@ export async function createStudioCanonicalPublication({client,db,gate,projects,
    const prior=await bindings.findOne(identity,{session});
    if(prior&&Object.entries(binding).some(([k,v])=>prior[k]!==v))return deny();
    const lock=await gate.states.updateOne({_id:vault._id,revision:vault.revision,revoked:false,'state.content.activeProjectId':projectId},{$inc:{nativeExecutionInitiationFence:1}},{session});
-   const writerLock=await gate.states.updateOne({_id:state._id,revision:expectedRevision,activeWriterFence:fence,revoked:false},{$inc:{nativeExecutionInitiationFence:1},$set:{nativeExecutionBoundWriterFence:fence}},{session});
+   const writerLock=await gate.states.updateOne({_id:state._id,revision:expectedRevision,activeWriterFence:fence,revoked:false},{$inc:{nativeExecutionInitiationFence:1},$set:{nativeExecutionBoundWriterFence:fence},$unset:{lastAbortedConversation:""}},{session});
    if(lock.modifiedCount!==1||writerLock.modifiedCount!==1)throw Error('native-initiation-race');
    if(!prior)await bindings.insertOne(binding,{session});
    return {ok:true,projectId,creatorTurnId,requestDigest:digest,replayed:!!prior,savedFilm};
@@ -48,9 +67,9 @@ export async function createStudioCanonicalPublication({client,db,gate,projects,
  // Only the server-owned execution and accounting compositions may supply these capabilities.
  function strictAuthority({execution,accounting}){
   if(typeof execution?.readCanonicalResult!=='function'||typeof accounting?.reconcile!=='function')throw Error('canonical-authority-required');
-  const strict=createPhysicalProvenanceFencedSceneSettlement({client,gate,projects,receipts,verifyMentorExecution:async({ownerId,projectId,creatorTurnId,creatorMessage,mentorMessage})=>{
+  const strict=createPhysicalProvenanceFencedSceneSettlement({client,gate,projects,receipts,verifyAbortedTurn,verifyMentorExecution:async({ownerId,projectId,creatorTurnId,creatorMessage,mentorMessage})=>{
    const requestDigest=buildRequestDigest({creatorMessage:creatorMessage.text.trim(),projectId,options:{}});
-   const row=await db.collection('movie_mentor_inference_execution').findOne({principalId:ownerId,projectId,creatorTurnId,requestDigest,phase:'settled'});
+   const row=await executions.findOne({principalId:ownerId,projectId,creatorTurnId,requestDigest,phase:'settled'});
    if(!row?.executionId)return false;
    const c=await execution.readCanonicalResult({executionId:row.executionId});
    if(c?.authorized!==true||c.committed!==true||c.currentRealityVerified!==true||c.candidateLineageVerified!==true||c.resultFinalizationVerified!==true||c.executionPhase!=='settled'||c.principalId!==ownerId||c.projectId!==projectId||c.creatorTurnId!==creatorTurnId||c.requestDigest!==requestDigest||!c.resultPayload||hash(c.resultPayload)!==c.resultDigest||c.resultPayload.text!==mentorMessage.text)return false;
@@ -78,12 +97,22 @@ export async function createStudioCanonicalPublication({client,db,gate,projects,
    const binding=await bindings.findOne({ownerId,projectId,selectionVaultId,fence:state.activeWriterFence,expectedRevision:state.revision});
    if(!binding||typeof binding.creatorText!=='string'||binding.requestDigest!==buildRequestDigest({creatorMessage:binding.creatorText,projectId,options:{}}))return strict.recoverInterruptedConversation(input);
    const admission=await gate.admissions.findOne({ownerId,projectId,fence:binding.fence,revision:binding.expectedRevision,status:'admitted',grantId:state.activeAdoptionGrant,ownershipRevision:state.ownershipRevision});
-   if(!admission||state.nativeExecutionBoundWriterFence!==binding.fence||binding.operationId!==admission.operationId+':'+binding.creatorTurnId)return held;
+   if(!admission||state.nativeExecutionBoundWriterFence!==binding.fence||binding.operationId!==admission.operationId+':'+binding.creatorTurnId)return strict.recoverInterruptedConversation(input);
    const ownership=await ownershipAuthority.authorizeProject({principal:{authenticated:true,principalId:ownerId},projectId});
    if(ownership?.authorized!==true||ownership.ownershipRevision!==state.ownershipRevision)return held;
-   const row=await db.collection('movie_mentor_inference_execution').findOne({principalId:ownerId,projectId,creatorTurnId:binding.creatorTurnId,requestDigest:binding.requestDigest,phase:'settled'});
-   // Never dispatch a new provider request from recovery. Only a settled canonical result qualifies.
+   const row=await executions.findOne({
+    principalId:ownerId,projectId,creatorTurnId:binding.creatorTurnId,requestDigest:binding.requestDigest
+   });
    if(!row?.executionId)return held;
+   // Recovery observes terminal executions. It never aborts an active turn or dispatches a provider.
+   if(row.phase==='aborted'){
+    if(!row.reservationId)return held;
+    const retired=await strict.retireAbortedConversation({...input,expectedRevision:binding.expectedRevision,
+     expectedSelectionRevision:vault.revision},binding,state.ownershipRevision,row);
+    if(retired.ok)return retired;
+    return strict.recoverInterruptedConversation(input);
+   }
+   if(row.phase!=='settled')return held;
    const result=await execution.readCanonicalResult({executionId:row.executionId});
    if(result?.authorized!==true||typeof result.resultPayload?.text!=='string')return held;
    const creatorMessage={id:binding.creatorTurnId,role:'creator',text:binding.creatorText};

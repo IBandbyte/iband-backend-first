@@ -1,20 +1,22 @@
 import assert from "node:assert/strict";
 import { createMovieMentorInferenceExecutionLeaseAuthority } from "../ai/MovieMentorInferenceExecutionLeaseAuthority.js";
 
+import {MOVIE_MENTOR_INFERENCE_EXECUTION_MONGO_STORE_SCHEMA as currentSchema} from "../ai/MovieMentorInferenceExecutionMongoStore.js";
+
 const clone=(v)=>v==null?v:structuredClone(v);
 let durable=null,id=0,clock=Date.parse("2031-01-01T00:00:00.000Z");
 const now=()=>new Date(clock);
 const store={
   async readExecution(executionId){return durable?.executionId===executionId?clone(durable):null;},
   async readExecutionByCreatorTurn({principalId,projectId,creatorTurnId}={}){return durable&&durable.principalId===principalId&&durable.projectId===projectId&&durable.creatorTurnId===creatorTurnId?clone(durable):null;},
-  async createExecution(next){if(durable)return null;durable=clone(next);return clone(durable);},
+  async createExecution(next){if(durable)return null;durable={schema:currentSchema,...clone(next)};return clone(durable);},
   async replaceExecution(next,{expectedPhase,expectedLeaseGeneration,expectedLeaseReference,expectedLeaseExpiresAt}={}){
     if(!durable)return null;
     if(expectedPhase!==undefined&&durable.phase!==expectedPhase)return null;
     if(expectedLeaseGeneration!==undefined&&durable.leaseGeneration!==expectedLeaseGeneration)return null;
     if(expectedLeaseReference!==undefined&&durable.leaseReference!==expectedLeaseReference)return null;
     if(expectedLeaseExpiresAt!==undefined&&durable.leaseExpiresAt!==expectedLeaseExpiresAt)return null;
-    durable=clone(next);return clone(durable);
+    durable={...clone(next),schema:durable.schema};return clone(durable);
   },
   async claimProviderCall(input={}){
     if(!durable||durable.executionId!==input.executionId)return{claimed:false,execution:null};
