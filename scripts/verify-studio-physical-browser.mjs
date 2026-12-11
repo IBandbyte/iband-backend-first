@@ -1,4 +1,4 @@
-import {prepareCreativeAssetBrowserCollections,verifyCreativeAssetsInBrowser} from './verify-studio-creative-assets-browser.mjs';
+import {createCreativeAssetAcceptanceMediaRoot,prepareCreativeAssetBrowserCollections,verifyCreativeAssetsInBrowser} from './verify-studio-creative-assets-browser.mjs';
 import {saveStudioAcceptanceCreativeWork,assertStudioAcceptanceCreativeWork} from './verify-studio-creative-work-witness.mjs';
 import {mkdtemp} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -43,7 +43,7 @@ function fixtureCredential(sub,sid){
 const freshSession='fresh-browser-session',freshToken=fixtureCredential('browser-owner',freshSession);
 const foreignBrowserToken=fixtureCredential('foreign-browser-owner','foreign-session');
 const root=resolve('frontend'),entry=resolve(root,'studio-court-vite.config.mjs'),jsx=resolve(root,'studio-clerk-court.jsx');
-let server,provider,browser,vite,backendPort,clerkFixture;
+let server,provider,browser,vite,backendPort,clerkFixture,privateMedia;
 let remoteMode='active',remoteReads=0,delayNextRemote=false;
 const remoteSessionIds=new Set();
 async function freePort(){const listener=net.createServer();await new Promise((r,j)=>{listener.once('error',j);listener.listen(0,'127.0.0.1',r)});const port=listener.address().port;await new Promise(r=>listener.close(r));return port;}
@@ -109,12 +109,18 @@ try{
   await verifyGatedConnectivity();
   assert.equal(provider.providerRequests.shift().idempotencyKey,'acceptance-connectivity');
  }
- const creativeEnv=assets?{MOVIE_MENTOR_CREATIVE_ASSETS_ENABLED:'true',
-  MOVIE_MENTOR_CREATIVE_MEDIA_ROOT:await mkdtemp(tmpdir()+'/studio-creative-media-')}:{};
+ if(assets)privateMedia=await createCreativeAssetAcceptanceMediaRoot();
+ const creativeEnv=privateMedia?{MOVIE_MENTOR_CREATIVE_ASSETS_ENABLED:'true',
+  MOVIE_MENTOR_CREATIVE_MEDIA_ROOT:privateMedia.root}:{};
  const actual=await launchServer(creativeEnv);server=actual.child;backendPort=actual.port;
  if(assets)assert.match(actual.getOutput(),/\[mount:ok\] \/production and \/private-film/);
  assert.match(actual.getOutput(),/\[mount:ok\] \/studio/);
  const base='http://127.0.0.1:'+backendPort;
+ for(const [path,expected] of [['/',{ok:true,service:'iband-backend-first'}],['/health',{ok:true}]]){
+  const response=await fetch(base+path,{headers:{origin:'https://unrelated.example'}});
+  assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),expected);
+ }
  const request=(path,headers={},body={})=>fetch(base+path,{method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(body)});
  const origin='http://127.0.0.1:4173';
  const preflight=await fetch(base+'/studio/selection-vault',{method:'OPTIONS',headers:{origin,'access-control-request-method':'POST','access-control-request-headers':'authorization,content-type'}});
@@ -753,6 +759,7 @@ export function ClerkProvider({children,publishableKey}){
  if(browser)await browser.close();
  if(vite)await stopChild(vite);
  if(server)await stopChild(server);
+ if(privateMedia)await privateMedia.discard();
  if(provider)await new Promise(r=>provider.providerServer.close(r));
  if(clerkFixture){clerkFixture.closeAllConnections();await new Promise(r=>clerkFixture.close(r));}
  await mongoose.disconnect();await Promise.allSettled([unlink(entry),unlink(jsx)]);

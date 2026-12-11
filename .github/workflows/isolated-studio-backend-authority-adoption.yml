@@ -12,6 +12,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
@@ -40,12 +42,25 @@ jobs:
           git -C frontend checkout --detach FETCH_HEAD
           test "$(git -C frontend rev-parse HEAD)" = 380cae2c893a5bd3bff74092a5a3348fd26fb560
           git -C frontend apply --index --binary "$GITHUB_WORKSPACE/scripts/studio-acceptance-frontend.patch"
-          test "$(git -C frontend write-tree)" = c8b22008d11feb95a6cc50fd55bd7e8ac1d5af86
+          test "$(git -C frontend write-tree)" = 10057c2de3650d3e986477e82adbd7bafb58fa67
       - name: Install browser and frontend dependencies
         run: |
           npm ci --prefix frontend --ignore-scripts --no-audit --no-fund
           npx playwright install --with-deps chromium
+          if ! test -x /usr/bin/ffmpeg || ! test -x /usr/bin/ffprobe; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+          test -x /usr/bin/ffmpeg
+          test -x /usr/bin/ffprobe
       - name: Physical pinned application browser authority
         env:
           MOVIE_MENTOR_ISOLATED_MONGO_URI: mongodb://127.0.0.1:27017/studio_browser_acceptance?replicaSet=rs0
+          STUDIO_CREATIVE_ASSETS_PHYSICAL: 'true'
         run: node scripts/verify-studio-physical-browser.mjs
+      - name: Remove disposable Mongo container and volumes
+        if: always()
+        run: |
+          if docker container inspect studio-mongo >/dev/null 2>&1; then
+            docker rm -fv studio-mongo
+          fi

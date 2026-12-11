@@ -1,3 +1,4 @@
+import {createCreativeAssetAcceptanceMediaRoot,prepareCreativeAssetBrowserCollections,verifyCreativeAssetsInBrowser} from './verify-studio-creative-assets-browser.mjs';
 import {saveStudioAcceptanceCreativeWork,assertStudioAcceptanceCreativeWork} from './verify-studio-creative-work-witness.mjs';
 import assert from 'node:assert/strict';
 import {verifyStudioCreateFilm} from './verify-studio-create-film-witness.mjs';
@@ -45,6 +46,7 @@ async function ready(child,url){
 async function verify(){
  const env=process.env;
  if(env.STUDIO_GENUINE_CLERK_TEST!=='true')throw Error('explicit-development-test-required');
+ const creativeAssets=env.STUDIO_CREATIVE_ASSETS_PHYSICAL==='true';
  const genuineAI=env.STUDIO_AI_PROVIDER_TEST==='true';
  if(genuineAI)throw Error('paid-provider-mode-disabled-in-acceptance-package');
  const prerequisites=inspectStudioReleaseConfiguration(env,{live:genuineAI});
@@ -71,7 +73,7 @@ async function verify(){
  const publishableKey='pk_test_'+Buffer.from(issuer.hostname+String.fromCharCode(36)).toString('base64');
  const root=resolve('frontend');
  let provider,server,vite,browser,sessionId,sessionOwned=false;
- let providerCallCount;
+ let providerCallCount,privateMedia;
  try{
   stage='local-runner-preflight';
   const index=await readFile(resolve(root,'index.html'),'utf8'),main=await readFile(resolve(root,'src/main.jsx'),'utf8');
@@ -83,6 +85,10 @@ async function verify(){
   const db=mongoose.connection.db;
   assert.equal(db.databaseName,'studio_genuine_application');
   assert.equal((await db.listCollections().toArray()).length,0);
+  if(creativeAssets){
+   await prepareCreativeAssetBrowserCollections(db);
+   privateMedia=await createCreativeAssetAcceptanceMediaRoot();
+  }
   for(const requirement of [...EXECUTION_REQUIRED,...SETTLEMENT_REQUIRED])await db.collection(requirement.collection).createIndex(requirement.key,{unique:true});
   await db.collection('movie_mentor_provider_operation_reality').createIndex({providerCallId:1},{unique:true});
   await db.collection('movie_mentor_result_candidate').createIndex({candidateReference:1},{unique:true});
@@ -124,7 +130,9 @@ async function verify(){
   const port=await freePort(),base='http://127.0.0.1:'+port;
   // Only explicit development Clerk and explicit provider and local Mongo configuration reach the child.
   const diagnosticEvents=new Map();
-  server=spawn(process.execPath,['server.js'],{env:{PATH:env.PATH,HOME:env.HOME,NODE_ENV:'test',STUDIO_GENUINE_AI_DIAGNOSTIC:String(genuineAI),STUDIO_GENUINE_CLERK_AUTH_TRACE:'true',MONGO_URI:uri,PORT:String(port),MOVIE_MENTOR_CLERK_SECRET_KEY:key,MOVIE_MENTOR_CLERK_JWT_KEY:env.MOVIE_MENTOR_CLERK_JWT_KEY,MOVIE_MENTOR_CLERK_ISSUER:env.MOVIE_MENTOR_CLERK_ISSUER,MOVIE_MENTOR_AUDIENCE:env.MOVIE_MENTOR_AUDIENCE,MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON:env.MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON,MOVIE_MENTOR_ALLOWED_BROWSER_ORIGINS:origin,MOVIE_MENTOR_CANONICAL_STUDIO_ENABLED:'true',MOVIE_MENTOR_CLERK_SESSION_POLICY:'remote-required',IBAND_AI_PROVIDER:'openai',...aiEnv},stdio:['ignore','pipe','pipe',...(genuineAI?['ipc']:[])]});
+  const remoteTrace=[];
+  async function startBackend(){
+  server=spawn(process.execPath,['server.js'],{env:{PATH:env.PATH,HOME:env.HOME,NODE_ENV:'test',STUDIO_GENUINE_AI_DIAGNOSTIC:String(genuineAI),STUDIO_GENUINE_CLERK_AUTH_TRACE:'true',MONGO_URI:uri,PORT:String(port),MOVIE_MENTOR_CLERK_SECRET_KEY:key,MOVIE_MENTOR_CLERK_JWT_KEY:env.MOVIE_MENTOR_CLERK_JWT_KEY,MOVIE_MENTOR_CLERK_ISSUER:env.MOVIE_MENTOR_CLERK_ISSUER,MOVIE_MENTOR_AUDIENCE:env.MOVIE_MENTOR_AUDIENCE,MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON:env.MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON,MOVIE_MENTOR_ALLOWED_BROWSER_ORIGINS:origin,MOVIE_MENTOR_CANONICAL_STUDIO_ENABLED:'true',MOVIE_MENTOR_CLERK_SESSION_POLICY:'remote-required',IBAND_AI_PROVIDER:'openai',...aiEnv,...(creativeAssets?{MOVIE_MENTOR_CREATIVE_ASSETS_ENABLED:'true',MOVIE_MENTOR_CREATIVE_MEDIA_ROOT:privateMedia.root}:{})},stdio:['ignore','pipe','pipe',...(genuineAI?['ipc']:[])]});
   server.on('message', message=>{
    const {studioDiagnostic,providerCallId,status,code}=message??{};
    if(typeof providerCallId!=='string')return;
@@ -139,7 +147,7 @@ async function verify(){
   });
   let mounted=false;
   let outputTail='';
-  const remoteTrace=[];let remoteBuffer='';
+  let remoteBuffer='';
   for(const stream of [server.stdout,server.stderr])stream.on('data',chunk=>{outputTail=(outputTail+chunk.toString()).slice(-4096);if(outputTail.includes('[mount:ok] /studio'))mounted=true;});
   server.stdout.on('data',chunk=>{
    remoteBuffer+=chunk.toString();const lines=remoteBuffer.split('\n');remoteBuffer=lines.pop();
@@ -148,11 +156,14 @@ async function verify(){
   await ready(server,base+'/health');
   for(let i=0;i<100&&!mounted;i++)await sleep(100);
   assert.equal(mounted,true);
+  if(creativeAssets)assert.match(outputTail,/\[mount:ok\] \/production and \/private-film/);
+  }
+  await startBackend();
   const request=(path,credential,body={})=>fetch(base+path,{method:'POST',headers:{origin,'content-type':'application/json',...(credential?{authorization:'Bearer '+credential}:{})},body:JSON.stringify(body)});
   assert.equal((await request('/studio/selection-vault-create',null)).status,401);
   stage='actual-frontend-startup';
   // Actual pinned frontend and native Vite configuration; no Clerk alias or test entry.
-  vite=spawn(process.execPath,[resolve(root,'node_modules/vite/bin/vite.js'),'--mode','studio-development','--host','127.0.0.1','--port','4173','--strictPort'],{cwd:root,env:{PATH:env.PATH,HOME:env.HOME,VITE_CLERK_PUBLISHABLE_KEY:publishableKey,VITE_API_BASE_URL:base},stdio:['ignore','ignore','ignore']});
+  vite=spawn(process.execPath,[resolve(root,'node_modules/vite/bin/vite.js'),'--mode','studio-development','--host','127.0.0.1','--port','4173','--strictPort'],{cwd:root,env:{PATH:env.PATH,HOME:env.HOME,VITE_CLERK_PUBLISHABLE_KEY:publishableKey,VITE_API_BASE_URL:base,...(creativeAssets?{VITE_MOVIE_MENTOR_CREATIVE_ASSETS_ENABLED:'true'}:{})},stdio:['ignore','ignore','ignore']});
   const url=origin+'/studio/';
   await ready(vite,url);
   stage='genuine-browser-signin';
@@ -178,6 +189,35 @@ async function verify(){
   await workspace.waitFor({timeout:60000});
   const issue=()=>page.evaluate(()=>window.Clerk.session.getToken({skipCache:true}));
   const input=credential=>({credential,expectedIssuer:composition.expectedIssuer,expectedAudience:composition.expectedAudience});
+  const withNewSession=async(userId, run)=>{
+   const context=await browser.newContext();
+   let id, owned=false;
+   try{
+    const fresh=await context.newPage();
+    await setupClerkTestingToken({page:fresh,frontendApiUrl:issuer.hostname});
+    if(userId!==user.id)await fresh.route(base+'/studio/**',route=>route.abort());
+    await fresh.goto(url);
+    await fresh.waitForFunction(()=>window.Clerk?.loaded===true,{},{timeout:30000});
+    assert.equal(await fresh.evaluate(()=>!!window.Clerk.session),false);
+    const freshTicket=await sdk.signInTokens.createSignInToken({userId,expiresInSeconds:60});
+    id=await fresh.evaluate(async token=>{
+     const result=await window.Clerk.client.signIn.create({strategy:'ticket',ticket:token});
+     if(result.status!=='complete'||!result.createdSessionId)throw Error('incomplete');
+     return result.createdSessionId;
+    },freshTicket.token);
+    assert.equal((await sdk.sessions.getSession(id)).userId,userId);owned=true;
+    assert.notEqual(id,sessionId);
+    await fresh.evaluate(session=>window.Clerk.setActive({session}),id);
+    const credential=await fresh.evaluate(()=>window.Clerk.session.getToken({skipCache:true}));
+    const proof=await verifyCredential(input(credential));
+    assert.equal(proof.subject,userId);assert.equal(proof.sessionReference,id);
+    await run(fresh,credential);
+   }finally{
+    try{
+     if(owned&&(await sdk.sessions.getSession(id)).status==='active')await sdk.sessions.revokeSession(id);
+    }finally{await context.close();}
+   }
+  };
   const first=await issue();
   const evidence=await verifyCredential(input(first));assert.equal(evidence.subject,user.id);assert.equal(evidence.sessionReference,sessionId);
   const claims=JSON.parse(Buffer.from(first.split('.')[1],'base64url').toString('utf8'));
@@ -238,6 +278,21 @@ async function verify(){
   });
   observedFilm=film;
   console.log('EVIDENCE genuine film created');
+  if(creativeAssets){
+   stage='genuine-creative-asset-authority';
+   const beforeCalls=await providerCallCount();
+   const beforeEntitlement=await entitlements.findOne({principalId:user.id});
+   await withNewSession(foreign.id,async(foreignPage)=>{
+    await verifyCreativeAssetsInBrowser({page,browser,base,url,projectId:film,db,witness:'genuine',
+     ownerCredential:issue,foreignCredential:()=>foreignPage.evaluate(()=>window.Clerk.session.getToken({skipCache:true})),
+     withFreshOwner:verify=>withNewSession(user.id,verify),
+     signOutFresh:fresh=>fresh.evaluate(redirectUrl=>window.Clerk.signOut({redirectUrl}),url),
+     restart:async()=>{await stop(server);await startBackend();}
+    });
+   });
+   assert.equal(await providerCallCount(),beforeCalls);
+   assert.deepEqual(await entitlements.findOne({principalId:user.id}),beforeEntitlement);
+  }
   stage='genuine-film-brief';
   await page.getByText('Film brief and guided prompts',{exact:true}).click();
   const opening=genuineAI
@@ -374,35 +429,6 @@ async function verify(){
   assert.deepEqual(await snapshot(),before);assert.equal(await providerCallCount(),settledCalls);
   assert.equal(await readFile(resolve(root,'index.html'),'utf8'),index);assert.equal(await readFile(resolve(root,'src/main.jsx'),'utf8'),main);
   console.log('EVIDENCE genuine application durable reload and revoked request denial');
-  const withNewSession=async(userId, run)=>{
-   const context=await browser.newContext();
-   let id, owned=false;
-   try{
-    const fresh=await context.newPage();
-    await setupClerkTestingToken({page:fresh,frontendApiUrl:issuer.hostname});
-    if(userId!==user.id)await fresh.route(base+'/studio/**',route=>route.abort());
-    await fresh.goto(url);
-    await fresh.waitForFunction(()=>window.Clerk?.loaded===true,{},{timeout:30000});
-    assert.equal(await fresh.evaluate(()=>!!window.Clerk.session),false);
-    const freshTicket=await sdk.signInTokens.createSignInToken({userId,expiresInSeconds:60});
-    id=await fresh.evaluate(async token=>{
-     const result=await window.Clerk.client.signIn.create({strategy:'ticket',ticket:token});
-     if(result.status!=='complete'||!result.createdSessionId)throw Error('incomplete');
-     return result.createdSessionId;
-    },freshTicket.token);
-    assert.equal((await sdk.sessions.getSession(id)).userId,userId);owned=true;
-    assert.notEqual(id,sessionId);
-    await fresh.evaluate(session=>window.Clerk.setActive({session}),id);
-    const credential=await fresh.evaluate(()=>window.Clerk.session.getToken({skipCache:true}));
-    const proof=await verifyCredential(input(credential));
-    assert.equal(proof.subject,userId);assert.equal(proof.sessionReference,id);
-    await run(fresh,credential);
-   }finally{
-    try{
-     if(owned&&(await sdk.sessions.getSession(id)).status==='active')await sdk.sessions.revokeSession(id);
-    }finally{await context.close();}
-   }
-  };
   stage='genuine-fresh-session-history';
   await withNewSession(user.id,async(fresh,credential)=>{
    await fresh.getByRole('region',{name:'Canonical Movie Mentor workspace'}).waitFor();
@@ -541,6 +567,7 @@ async function verify(){
    await stop(vite);await stop(server);
    if(provider)await new Promise(r=>provider.providerServer.close(r));
    await mongoose.disconnect();
+   if(privateMedia)await privateMedia.discard();
   }
  }
  console.log(genuineAI

@@ -2,25 +2,41 @@ name: Genuine Studio Development Services
 on:
   workflow_dispatch:
   push:
-    branches: [verify/christmas-studio-backend-authority, verify/studio-atomic-creator-decisions]
+    branches: [verify/christmas-studio-backend-authority]
 permissions:
   contents: read
 jobs:
   genuine-clerk:
     if: >-
-      github.ref == 'refs/heads/verify/christmas-studio-backend-authority' ||
-      github.ref == 'refs/heads/verify/studio-atomic-creator-decisions'
+      github.ref == 'refs/heads/verify/christmas-studio-backend-authority'
     concurrency:
       group: studio-genuine-development-${{ github.ref }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     environment: studio-clerk-development
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact integrated backend and acceptance overlay
+        env:
+          EXPECTED_HEAD: ${{ github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git rev-parse HEAD^)" = 643b532d8acd50b3c17ff43327edf465a879d68b
+          test "$(git rev-parse 'HEAD^^{tree}')" = 87eb30f72cba6c4c6fb131291a67e049b240b00c
+          printf '%s\n' \
+            .github/workflows/isolated-studio-backend-authority-adoption.yml \
+            .github/workflows/verify-studio-genuine-clerk-development.yml \
+            scripts/studio-acceptance-frontend.patch \
+            scripts/verify-studio-creative-assets-browser.mjs \
+            scripts/verify-studio-genuine-clerk-application.mjs \
+            scripts/verify-studio-physical-browser.mjs > "$RUNNER_TEMP/expected-acceptance-overlay"
+          git diff --name-only HEAD^ HEAD > "$RUNNER_TEMP/observed-acceptance-overlay"
+          diff -u "$RUNNER_TEMP/expected-acceptance-overlay" "$RUNNER_TEMP/observed-acceptance-overlay"
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
@@ -32,6 +48,14 @@ jobs:
       - run: python3 -c "import sqlite3"
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
+      - name: Prepare local media tools
+        run: |
+          if ! test -x /usr/bin/ffmpeg || ! test -x /usr/bin/ffprobe; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+          test -x /usr/bin/ffmpeg
+          test -x /usr/bin/ffprobe
       - name: Verify genuine development credentials and revoke disposable session
         env:
           STUDIO_GENUINE_CLERK_TEST: 'true'
@@ -63,7 +87,7 @@ jobs:
           git -C frontend checkout --detach FETCH_HEAD
           test "$(git -C frontend rev-parse HEAD)" = 380cae2c893a5bd3bff74092a5a3348fd26fb560
           git -C frontend apply --index --binary "$GITHUB_WORKSPACE/scripts/studio-acceptance-frontend.patch"
-          test "$(git -C frontend write-tree)" = c8b22008d11feb95a6cc50fd55bd7e8ac1d5af86
+          test "$(git -C frontend write-tree)" = 10057c2de3650d3e986477e82adbd7bafb58fa67
       - name: Install actual frontend dependencies
         run: npm ci --prefix frontend --ignore-scripts --no-audit --no-fund
       - name: Verify genuine services through actual application
@@ -76,6 +100,13 @@ jobs:
           MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON: ${{ vars.MOVIE_MENTOR_CLERK_AUTHORIZED_PARTIES_JSON }}
           STUDIO_CLERK_TEST_USER_ID: ${{ secrets.STUDIO_CLERK_TEST_USER_ID }}
           STUDIO_AI_PROVIDER_TEST: 'false'
+          STUDIO_CREATIVE_ASSETS_PHYSICAL: 'true'
           STUDIO_CLERK_FOREIGN_TEST_USER_ID: ${{ secrets.STUDIO_CLERK_FOREIGN_TEST_USER_ID }}
           MOVIE_MENTOR_ISOLATED_MONGO_URI: mongodb://127.0.0.1:27017/studio_genuine_application?replicaSet=rs0
         run: node scripts/verify-studio-genuine-clerk-application.mjs
+      - name: Remove disposable Mongo container and volumes
+        if: always()
+        run: |
+          if docker container inspect studio-mongo >/dev/null 2>&1; then
+            docker rm -fv studio-mongo
+          fi

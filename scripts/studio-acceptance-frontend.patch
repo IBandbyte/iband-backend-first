@@ -86,11 +86,38 @@ index 0000000000000000000000000000000000000000..fd6f6932443bb813ddf1b811341bcf02
 +changeIdentity=true;
 +assert.equal((await recover()).ok,false);
 +console.log('GREEN STUDIO_TERMINAL_ABORT_TRANSPORT verifies selection, draft identity and read-only conversation');
+diff --git a/src/App.jsx b/src/App.jsx
+index fcd54020e84ba71cb26b3342fb4e666f5a5debf0..5e911ffdbc3a9ad7389acca87972b0a72f5f13bd 100644
+--- a/src/App.jsx
++++ b/src/App.jsx
+@@ -5,7 +5,7 @@ import ArtistDetail from "./ArtistDetail";
+ import Submit from "./Submit";
+ import StudioRouteAuthorityShell from "./components/studio/mentor/authority/StudioRouteAuthorityShell.jsx";
+ import {createStudioBrowserSessionFactory} from "./components/studio/mentor/authority/StudioBrowserSessionFactory.mjs";
+-const createSession = createStudioBrowserSessionFactory({baseUrl:import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_BACKEND_URL || ""});
++const createSession = createStudioBrowserSessionFactory({baseUrl:import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_BACKEND_URL || "",creativeAssetsEnabled:import.meta.env.VITE_MOVIE_MENTOR_CREATIVE_ASSETS_ENABLED === "true"});
+ 
+ export default function App() {
+   return (
 diff --git a/src/components/studio/mentor/authority/CanonicalCreatorWorkspace.jsx b/src/components/studio/mentor/authority/CanonicalCreatorWorkspace.jsx
-index 9c7354644a72913305f7b50440da2e72daed60ad..97435c142c3dc67cb31ad0fb6bc6fee6030fd155 100644
+index 9c7354644a72913305f7b50440da2e72daed60ad..1828d4db09902256da2544d02ebc6db5edaaa418 100644
 --- a/src/components/studio/mentor/authority/CanonicalCreatorWorkspace.jsx
 +++ b/src/components/studio/mentor/authority/CanonicalCreatorWorkspace.jsx
-@@ -58,7 +58,16 @@ export default function CanonicalCreatorWorkspace({services}){
+@@ -3,6 +3,13 @@ import React,{useEffect,useRef,useState} from 'react';
+ import {verifySavedFilmDiscovery,normalizeFilmTitle,normalizeFilmBrief} from './StudioSavedFilmDiscovery.mjs';
+ import PromptBuilder from '../../PromptBuilder.jsx';
+ import FilmDevelopmentPrompts from './FilmDevelopmentPrompts.jsx';
++import {createProductionWorkspaceReact} from '../creative-assets/ProductionWorkspaceReact.mjs';
++
++function CreativeAssetWorkspace({projectId,credentials}){
++ const Workspace=React.useMemo(()=>createProductionWorkspaceReact(React,{base:credentials.baseUrl}),[credentials.baseUrl]);
++ return <section aria-label="Creative assets"><Workspace projectId={projectId} sessionId={credentials.sessionId}
++   getToken={credentials.getToken} authenticated={true}/></section>;
++}
+ 
+ function containsCreatorTurn(view, message) {
+  return Array.isArray(view?.conversationMessages)&&view.conversationMessages.some((entry,index,messages)=>
+@@ -58,7 +65,16 @@ export default function CanonicalCreatorWorkspace({services}){
   const [creatorSessionId]=useState(()=>globalThis.crypto.randomUUID());
   const uuid=()=>globalThis.crypto.randomUUID();
   const context=()=>services.recoveryServices();
@@ -108,7 +135,7 @@ index 9c7354644a72913305f7b50440da2e72daed60ad..97435c142c3dc67cb31ad0fb6bc6fee6
   async function refreshSaved(epoch){
    const sequence=++discoverySequence.current;
    try{const result=verifySavedFilmDiscovery(await services.studioServices.request('/studio/owned-films',{}));if(epoch!==lifetime.current||sequence!==discoverySequence.current)return null;setSaved(result);setSavedNotice(result.films.length?'':'No saved movies yet.');return result;}
-@@ -100,7 +109,7 @@ export default function CanonicalCreatorWorkspace({services}){
+@@ -100,7 +116,7 @@ export default function CanonicalCreatorWorkspace({services}){
       if(containsCreatorTurn(result.view,attempt)){
        setDrafts(current=>({...current,[projectId]:''}));
        setNotice('Conversation saved.');
@@ -117,6 +144,33 @@ index 9c7354644a72913305f7b50440da2e72daed60ad..97435c142c3dc67cb31ad0fb6bc6fee6
      }
     }
     return true;
+@@ -235,6 +251,8 @@ export default function CanonicalCreatorWorkspace({services}){
+   </section>
+   <label>Film identity <input value={target} onChange={e=>setTarget(e.target.value)} disabled={busy}/></label>
+   <button type="button" onClick={()=>recover()} disabled={busy||!target.trim()}>Recover film</button>
++  {view&&!needsRecovery&&!view.writable&&services.creativeAssets&&
++   <CreativeAssetWorkspace key={view.projectId} projectId={view.projectId} credentials={services.creativeAssets}/>}
+   {view&&<div><h2>Selected film</h2><output aria-label="Selected film identity">{view.projectId}</output><p>{needsRecovery?'Recovery required':view.writable?'Server editable':'Read only'}</p>
+    <h3 aria-label="Selected movie title">{saved?.films.find(f=>f.projectId===view.projectId)?.title||'Untitled movie'}</h3>
+    <form onSubmit={rename}><label>Movie title <input aria-label="Movie title" maxLength={120} value={titleDraft} onChange={e=>setTitleDraft(e.target.value)} disabled={busy||needsRecovery||view.writable||!saved?.films.some(f=>f.projectId===view.projectId)}/></label><button type="submit" disabled={busy||needsRecovery||view.writable||!titleDraft.trim()||!saved?.films.some(f=>f.projectId===view.projectId)}>Save movie title</button><p>{titleNotice}</p></form>
+diff --git a/src/components/studio/mentor/authority/StudioBrowserSessionFactory.mjs b/src/components/studio/mentor/authority/StudioBrowserSessionFactory.mjs
+index 0371d10c00d94557c5e03130ee4d32a1911d8c39..439ee496b9ab67338d5a43bf29fdd8e483a713b8 100644
+--- a/src/components/studio/mentor/authority/StudioBrowserSessionFactory.mjs
++++ b/src/components/studio/mentor/authority/StudioBrowserSessionFactory.mjs
+@@ -1,5 +1,5 @@
+ import {createApplicationStudioSessionFactory} from './isolated-application-studio-session-factory.mjs';
+-export function createStudioBrowserSessionFactory({baseUrl,fetchImpl=(...args)=>globalThis.fetch(...args),storage=globalThis.localStorage}={}){
++export function createStudioBrowserSessionFactory({baseUrl,creativeAssetsEnabled=false,fetchImpl=(...args)=>globalThis.fetch(...args),storage=globalThis.localStorage}={}){
+  const base=typeof baseUrl==='string'?baseUrl.trim().replace(/\/$/,''):'';
+  const transport=async({path,token,body})=>{
+   if(!base||!/^https?:\/\//.test(base)||typeof token!=='string'||!token||!(/^\/studio\/[a-z-]+$/.test(path)||path==='/api/movie-mentor/projects'))throw Error('studio-transport-unavailable');
+@@ -15,5 +15,5 @@ export function createStudioBrowserSessionFactory({baseUrl,fetchImpl=(...args)=>
+   return proof?.ok===true?proof.vaultId:null;
+  };
+  const readLocalBytes=()=>JSON.stringify(Array.from({length:storage.length},(_,i)=>storage.key(i)).sort().map(key=>[key,storage.getItem(key)]));
+- return createApplicationStudioSessionFactory({transport,resolveSelectionVaultId,readLocalBytes});
++ return createApplicationStudioSessionFactory({transport,resolveSelectionVaultId,readLocalBytes,creativeAssetBaseUrl:creativeAssetsEnabled?base:null});
+ }
 diff --git a/src/components/studio/mentor/authority/isolated-application-owned-studio-service-composition.mjs b/src/components/studio/mentor/authority/isolated-application-owned-studio-service-composition.mjs
 index ffaad17e8e461eb209785355e87ea90b0ca5819e..b05223e5b08cb4cc91f8cf847c76b380ce649834 100644
 --- a/src/components/studio/mentor/authority/isolated-application-owned-studio-service-composition.mjs
@@ -154,3 +208,203 @@ index ffaad17e8e461eb209785355e87ea90b0ca5819e..b05223e5b08cb4cc91f8cf847c76b380
     return {ok:true,view:reopened.view,recovered:result.recovered,receipt:result.receipt};
    }catch{return {ok:false,reason:'interrupted-recovery-unavailable'}}
   }
+diff --git a/src/components/studio/mentor/authority/isolated-application-studio-session-factory.mjs b/src/components/studio/mentor/authority/isolated-application-studio-session-factory.mjs
+index f96e953cccac32a023751508176b95cea8b4578e..4d3519c79b02ac1c355d232feed1c65e3cd6e5b5 100644
+--- a/src/components/studio/mentor/authority/isolated-application-studio-session-factory.mjs
++++ b/src/components/studio/mentor/authority/isolated-application-studio-session-factory.mjs
+@@ -2,7 +2,7 @@
+ // network destination or browser storage is trusted. The server must verify
+ // the explicitly resolved selection-vault identity before services escape.
+ import {createAsyncAuthenticatedStudioSession} from './isolated-application-studio-async-clerk-session-adapter.mjs';
+-export function createApplicationStudioSessionFactory({transport,resolveSelectionVaultId,readLocalBytes,onSelection=()=>{},onReadOnly=()=>{},onEditable=()=>{},onView=()=>{}}={}){
++export function createApplicationStudioSessionFactory({transport,resolveSelectionVaultId,readLocalBytes,creativeAssetBaseUrl=null,onSelection=()=>{},onReadOnly=()=>{},onEditable=()=>{},onView=()=>{}}={}){
+  if([transport,resolveSelectionVaultId,readLocalBytes,onSelection,onReadOnly,onEditable,onView].some(x=>typeof x!=='function'))
+   throw Error('application-studio-factory-dependencies-required');
+  return function createSession({getAuthToken,isAuthCurrent=()=>true,onAuthInvalidated=()=>{}}={}){
+@@ -39,7 +39,9 @@ export function createApplicationStudioSessionFactory({transport,resolveSelectio
+        !(proof.activeProjectId===null||(typeof proof.activeProjectId==='string'&&proof.activeProjectId.trim()))){
+      invalidate();return {ok:false,reason:'selection-vault-unverified'};
+     }
+-    ready=opened.services;
++    ready=creativeAssetBaseUrl?Object.freeze({...opened.services,creativeAssets:Object.freeze({
++     baseUrl:creativeAssetBaseUrl,sessionId:globalThis.crypto.randomUUID(),getToken:getCurrentToken
++    })}):opened.services;
+     return {ok:true,services:ready};
+    }catch(error){
+     if(!current())return {ok:false,reason:'stale-authentication'};
+diff --git a/src/components/studio/mentor/creative-assets/ProductionWorkspaceClient.mjs b/src/components/studio/mentor/creative-assets/ProductionWorkspaceClient.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..003df231c4809ecfd50ddc999881716ff5a43393
+--- /dev/null
++++ b/src/components/studio/mentor/creative-assets/ProductionWorkspaceClient.mjs
+@@ -0,0 +1,10 @@
++const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
++export function createProductionWorkspaceClient({projectId,getToken,fetchImpl=globalThis.fetch,base=''}){
++ if(!id(projectId))throw Error('INVALID_PROJECT');
++ let disposed=false;const lifetime=new AbortController();
++ function assertActive(){if(disposed)throw Error("WORKSPACE_DISPOSED");}
++ async function request(path,options={}){assertActive();const token=await getToken();assertActive();if(typeof token!=='string'||!token)throw Error('AUTH_REQUIRED');const response=await fetchImpl(base+path,{...options,signal:lifetime.signal,redirect:'error',cache:'no-store',headers:{...options.headers,Authorization:`Bearer ${token}`}});assertActive();if(!response.ok)throw Error(`REQUEST_DENIED_${response.status}`);return response;}
++ async function decode(response,kind){assertActive();const result=await response[kind]();assertActive();return result;}
++ async function call(op,body){return decode(await request(`/production/${projectId}/${op}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),'json');}
++ return Object.freeze({dispose(){disposed=true;lifetime.abort();},async ingest(kind,bytes){if(!['image','video','audio','script','subtitle'].includes(kind))throw Error('INVALID_KIND');return decode(await request(`/production/${projectId}/ingest/${kind}`,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:bytes}),'json');},saveDraft:i=>call('saveDraft',i),readDraft:i=>call('readDraft',i),registerAsset:i=>call('registerAsset',i),readAsset:i=>call('readAsset',i),appendVersion:i=>call('appendVersion',i),readVersion:i=>call('readVersion',i),saveCut:i=>call('saveCut',i),readCut:i=>call('readCut',i),selectVersion:i=>call('selectVersion',i),readSelection:i=>call('readSelection',i),readApproval:()=>call('readApproval',{}),renderStatus:i=>call('renderStatus',i),approveCut:i=>call('approveCut',i),withdrawApproval:i=>call('withdrawApproval',i),render:i=>call('render',i),recover:i=>call('recover',i),async assetPreview({familyId,versionId}){if(!id(familyId)||!id(versionId))throw Error("INVALID_VERSION");return decode(await request(`/production/${projectId}/assetPreview/${familyId}/${versionId}`),"blob");},async film(mode,{cutId,cutDigest,expectedRevision}){if(!['preview','download'].includes(mode)||!id(cutId)||!/^[a-f0-9]{64}$/.test(cutDigest)||!Number.isSafeInteger(expectedRevision)||expectedRevision<1)throw Error('INVALID_EXPORT');return decode(await request(`/private-film/${mode}/${projectId}/${cutId}?digest=${cutDigest}&revision=${expectedRevision}`),'blob');}});
++}
+diff --git a/src/components/studio/mentor/creative-assets/ProductionWorkspaceController.mjs b/src/components/studio/mentor/creative-assets/ProductionWorkspaceController.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..342ab060f3689d4b74b18c0819dfb112feace71b
+--- /dev/null
++++ b/src/components/studio/mentor/creative-assets/ProductionWorkspaceController.mjs
+@@ -0,0 +1,7 @@
++export function createProductionWorkspaceController(client){
++ let cut=null,approval=null,busy=false,disposed=false;
++ const snapshot=()=>structuredClone({cut,approval,busy});
++ async function run(fn){if(disposed||busy)throw Error('WORKSPACE_UNAVAILABLE');busy=true;try{const result=await fn();if(disposed)throw Error('WORKSPACE_DISPOSED');return result;}finally{busy=false;}}
++ const identity=()=>{if(!cut||!approval||approval.cutId!==cut.cutId||approval.cutDigest!==cut.cutDigest)throw Error('EXPLICIT_APPROVAL_REQUIRED');const i={cutId:cut.cutId,cutDigest:cut.cutDigest,expectedRevision:approval.revision};return i;};
++ return Object.freeze({snapshot,dispose(){disposed=true;cut=null;approval=null;client.dispose?.();},save:i=>run(async()=>{const next=await client.saveCut(i);if(!disposed)cut=next;return next;}),load:cutId=>run(async()=>{const next=await client.readCut({cutId});if(!disposed)cut=next;return next;}),approve:expectedRevision=>run(async()=>{if(!cut)throw Error('CUT_REQUIRED');const next=await client.approveCut({cutId:cut.cutId,cutDigest:cut.cutDigest,expectedRevision});if(!disposed)approval=next;return next;}),withdraw:expectedRevision=>run(async()=>{const next=await client.withdrawApproval({expectedRevision});if(!disposed)approval=next;return next;}),refreshApproval:()=>run(async()=>{const next=await client.readApproval();if(!disposed)approval=next;return next;}),renderStatus:revision=>run(()=>{if(revision===undefined)return client.renderStatus(identity());if(!cut||!Number.isSafeInteger(revision)||revision<1)throw Error("INVALID_RENDER_REVISION");return client.renderStatus({cutId:cut.cutId,cutDigest:cut.cutDigest,expectedRevision:revision});}),render:()=>run(()=>client.render(identity())),recover:()=>run(()=>client.recover(identity())),film:mode=>run(()=>client.film(mode,identity()))});
++}
+diff --git a/src/components/studio/mentor/creative-assets/ProductionWorkspaceReact.mjs b/src/components/studio/mentor/creative-assets/ProductionWorkspaceReact.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b35efa4ed60d3a589b0d67e533afd702bc7ff811
+--- /dev/null
++++ b/src/components/studio/mentor/creative-assets/ProductionWorkspaceReact.mjs
+@@ -0,0 +1,16 @@
++import {createProductionWorkspaceSession} from './ProductionWorkspaceSession.mjs';
++import {mountProductionWorkspace} from './ProductionWorkspaceView.mjs';
++// Inject the host's React instance; no independent authentication or React runtime.
++export function createProductionWorkspaceReact(React,{mount=mountProductionWorkspace,fetchImpl,base=''}={}){
++ const {createElement,useRef,useLayoutEffect}=React;
++ return function ProductionWorkspace({projectId,sessionId,getToken,authenticated}){
++  const root=useRef(null);
++  useLayoutEffect(()=>{
++   if(authenticated!==true||!projectId||!sessionId||typeof getToken!=='function')return;
++   const session=createProductionWorkspaceSession({mount:(controller,client)=>mount(root.current,controller,client),fetchImpl,base});
++   try{session.switchTo({projectId,sessionId,getToken});}catch(error){session.dispose();throw error;}
++   return ()=>session.dispose();
++  },[authenticated,projectId,sessionId,getToken]);
++  return createElement('div',{ref:root});
++ };
++}
+diff --git a/src/components/studio/mentor/creative-assets/ProductionWorkspaceSession.mjs b/src/components/studio/mentor/creative-assets/ProductionWorkspaceSession.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2d7ab1e50386d4aba601f53309196de9ed538ac1
+--- /dev/null
++++ b/src/components/studio/mentor/creative-assets/ProductionWorkspaceSession.mjs
+@@ -0,0 +1,14 @@
++import {createProductionWorkspaceClient} from './ProductionWorkspaceClient.mjs';
++import {createProductionWorkspaceController} from './ProductionWorkspaceController.mjs';
++export function createProductionWorkspaceSession({mount,fetchImpl,base=''}){
++ if(typeof mount!=='function')throw Error('MOUNT_REQUIRED');
++ let current=null,closed=false,revision=0;
++ function retire(){const old=current;current=null;if(old){try{old.controller.dispose();}finally{old.unmount?.();}}}
++ return Object.freeze({switchTo({projectId,sessionId,getToken}){
++ if(closed)throw Error('SESSION_CLOSED');
++ if(typeof sessionId!=='string'||!sessionId||typeof getToken!=='function')throw Error('AUTH_REQUIRED');
++ const attempt=++revision;retire();if(closed||attempt!==revision)return;const client=createProductionWorkspaceClient({projectId,getToken,fetchImpl,base});const controller=createProductionWorkspaceController(client);
++ const entry={controller,unmount:null};current=entry;
++ try{const unmount=mount(controller,client);if(typeof unmount!=='function')throw Error('UNMOUNT_REQUIRED');if(current===entry)entry.unmount=unmount;else unmount();}catch(e){if(current===entry)retire();throw e;}
++ },signOut(){revision++;retire();},dispose(){closed=true;revision++;retire();}});
++}
+diff --git a/src/components/studio/mentor/creative-assets/ProductionWorkspaceView.mjs b/src/components/studio/mentor/creative-assets/ProductionWorkspaceView.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4c2cd30f79601f0f846f33468b4e3a3a784cda7f
+--- /dev/null
++++ b/src/components/studio/mentor/creative-assets/ProductionWorkspaceView.mjs
+@@ -0,0 +1,69 @@
++import {createWorkspaceDraftSession} from './WorkspaceDraftSession.mjs';
++import {createTimelineDraft} from './TimelineDraft.mjs';
++// Browser DOM adapter; authentication remains in the injected client.
++export function mountProductionWorkspace(root, controller, client){
++ let closed=false,busy=false,url=null,clips=[],selected=null; const draft=createTimelineDraft(); draft.load([]); let savedId=null; const persistent=createWorkspaceDraftSession(client); const el=(tag,text)=>{const n=document.createElement(tag);if(text)n.textContent=text;return n;};
++ const status=el('p');status.setAttribute('role','status');const timeline=el('ol');const preview=el('video');preview.controls=true;const controls=[];
++ const field=(label,value='')=>{const l=el('label',label+' '),i=el('input');i.value=value;l.append(i);root.append(l);controls.push(i);return i;};
++ root.replaceChildren(el('h2','Film editing workspace'));const cut=field('New or existing cut ID'),parent=field('Parent cut ID'),family=field('Asset family'),version=field('Asset version'),track=field('Track','video'),start=field('Timeline start ms','0'),inside=field('Source start ms','0'),out=field('Source end ms','1000'),revision=field('Approval revision','0'),selectionRevision=field('Selection revision','0'),draftId=field('Persistent draft ID'),jobRevision=field('Rendering approval revision','1');
++ function clearPreview(){preview.removeAttribute('src');if(url)URL.revokeObjectURL(url);url=null;}
++ function draw(){clips=draft.snapshot();timeline.replaceChildren(...clips.map(c=>{const li=el('li'),b=el('button',`${c.track}: ${c.familyId}/${c.versionId} at ${c.startMs} ms (${c.inMs}–${c.outMs})`);b.type='button';b.onclick=()=>{if(closed||busy)return;selected=c.clipId;family.value=c.familyId;version.value=c.versionId;track.value=c.track;start.value=c.startMs;inside.value=c.inMs;out.value=c.outMs;};li.append(b);return li;}));}
++ const values=()=>({familyId:family.value,versionId:version.value,track:track.value,startMs:Number(start.value),inMs:Number(inside.value),outMs:Number(out.value)});
++ const requireSaved=()=>{if(draft.dirty()||!savedId||cut.value!==savedId)throw Error('SAVE_EXACT_CUT_FIRST');};
++ function button(label,fn){const b=el('button',label);controls.push(b);root.append(b);b.onclick=async()=>{if(closed||busy)return;busy=true;controls.forEach(x=>x.disabled=true);try{await fn();if(!closed)status.textContent='Completed: '+label+(['Check rendering status','Render approved cut','Recover rendering'].includes(label)?' — '+status.dataset.jobState:'');}catch(e){if(!closed)status.textContent='Operation denied: '+e.message;}finally{busy=false;if(!closed)controls.forEach(x=>x.disabled=false);}};}
++ const rev=()=>{const n=Number(revision.value);if(!Number.isSafeInteger(n)||n<0)throw Error('INVALID_REVISION');return n;};
++ async function inspectClip(clip){const r=await client.readVersion({familyId:clip.familyId,versionId:clip.versionId});if(closed)return false;if(!r||r.familyId!==clip.familyId||r.versionId!==clip.versionId||r.kind!==clip.track)throw Error('TIMELINE_ASSET_KIND_DENIED');return true;}
++ async function addClip(){const clip=values();if(!await inspectClip(clip)||closed)return;draft.add({clipId:crypto.randomUUID(),...clip});clearPreview();draw();}
++ button('Add clip',addClip);
++ button('Update selected clip',async()=>{const clip=values(),id=selected;if(!id)throw Error('CLIP_NOT_FOUND');if(!await inspectClip(clip)||closed)return;draft.update(id,clip);clearPreview();draw();});
++ button('Remove selected clip',()=>{draft.remove(selected);selected=null;clearPreview();draw();});
++ button('Remove last clip',()=>{if(clips.length)draft.remove(clips.at(-1).clipId);clearPreview();draw();});
++ button('Restore saved draft',()=>{draft.restore();cut.value=savedId||'';selected=null;clearPreview();draw();});
++ button('Save unfinished draft',async()=>{await persistent.save(draftId.value,savedId||parent.value||null,draft.snapshot());});
++ button('Restore persistent draft',async()=>{if(draft.dirty())throw Error('UNSAVED_EDITS');await persistent.restore(draftId.value,()=>({clips:draft.snapshot(),cut:cut.value,parent:parent.value,savedId,draftId:draftId.value}),r=>{draft.load([]);for(const c of r.clips)draft.add(c);savedId=null;cut.value='';parent.value=r.parentCutId||'';selected=null;clearPreview();draw();});});
++ button('Save alternative cut',async()=>{if(!savedId||cut.value===savedId||!cut.value)throw Error('NEW_CUT_ID_REQUIRED');clearPreview();const r=await controller.save({cutId:cut.value,parentCutId:savedId,clips:draft.snapshot()});if(closed)return;draft.load(r.clips);savedId=r.cutId;parent.value=r.parentCutId||'';draw();});
++ button('Save cut',async()=>{if(savedId&&draft.dirty())throw Error('SAVE_ALTERNATIVE_CUT_REQUIRED');clearPreview();const r=await controller.save({cutId:cut.value,parentCutId:parent.value||null,clips:draft.snapshot()});if(closed)return;draft.load(r.clips);savedId=r.cutId;draw();});
++ button('Load cut',async()=>{if(draft.dirty())throw Error('UNSAVED_EDITS');clearPreview();const r=await controller.load(cut.value);if(closed)return;draft.load(r.clips);savedId=r.cutId;parent.value=r.parentCutId||'';selected=null;draw();});
++ const assetId=field('New asset ID'),assetKind=field('Media kind','video'),parentVersion=field('Parent asset version');
++ let pendingImport=null;
++ const file=el('input');file.type='file';file.setAttribute('aria-label','Creator media file');root.append(file);controls.push(file);
++ button('Import media and register version',async()=>{
++  const chosen=file.files?.[0],kind=assetKind.value,identity={assetId:assetId.value,familyId:family.value,versionId:version.value,parentVersionId:parentVersion.value||null};
++  if(!chosen||!chosen.size||chosen.size>8*1024*1024)throw Error('MEDIA_SIZE_INVALID');
++  if(!['image','video','audio','script','subtitle'].includes(kind)||![identity.assetId,identity.familyId,identity.versionId,...(identity.parentVersionId?[identity.parentVersionId]:[])].every(v=>/^[A-Za-z0-9_-]{1,128}$/.test(v)))throw Error('ASSET_IDENTITY_INVALID');
++  const key=JSON.stringify({kind,identity});
++  if(pendingImport&&(pendingImport.key!==key||pendingImport.chosen!==chosen))throw Error('RETRY_OR_DISCARD_PENDING_IMPORT');
++  if(!pendingImport)pendingImport={key,chosen,receipt:null};
++  if(!pendingImport.receipt){const receipt=await client.ingest(kind,chosen);if(closed)return;pendingImport.receipt=receipt;}
++  await client.registerAsset({assetId:identity.assetId,kind,receipt:pendingImport.receipt});if(closed)return;
++  await client.appendVersion(identity);if(!closed)pendingImport=null;
++ });
++ button('Discard pending import retry',()=>{pendingImport=null;});
++ button('Recover registered media version',async()=>{
++  if(pendingImport)throw Error('RETRY_OR_DISCARD_PENDING_IMPORT');
++  const kind=assetKind.value,identity={assetId:assetId.value,familyId:family.value,versionId:version.value,parentVersionId:parentVersion.value||null};
++  if(!['image','video','audio','script','subtitle'].includes(kind)||![identity.assetId,identity.familyId,identity.versionId,...(identity.parentVersionId?[identity.parentVersionId]:[])].every(v=>/^[A-Za-z0-9_-]{1,128}$/.test(v)))throw Error('ASSET_IDENTITY_INVALID');
++  const asset=await client.readAsset({assetId:identity.assetId});if(closed)return;
++  if(asset?.assetId!==identity.assetId||asset.kind!==kind||!/^[a-f0-9]{64}$/.test(asset.objectId)||asset.versionId!==asset.objectId||asset.sha256!==asset.objectId)throw Error('RECOVERY_ASSET_INVALID');
++  await client.registerAsset({assetId:identity.assetId,kind,receipt:{kind,objectId:asset.objectId,versionId:asset.versionId}});if(closed)return;
++  await client.appendVersion(identity);
++ });
++ const inspection=el('p'),assetDisplay=el('div');root.append(inspection,assetDisplay);
++ let assetUrl=null,assetElement=null;
++ function clearAssetPreview(){if(assetElement){assetElement.pause?.();assetElement.removeAttribute('src');assetElement.load?.();}assetDisplay.replaceChildren();if(assetUrl)URL.revokeObjectURL(assetUrl);assetUrl=null;assetElement=null;}
++ button('Preview asset version',async()=>{clearAssetPreview();const identity={familyId:family.value,versionId:version.value};const r=await client.readVersion(identity);if(closed)return;if(r.familyId!==identity.familyId||r.versionId!==identity.versionId||!['image','video','audio'].includes(r.kind))throw Error('PREVIEW_KIND_DENIED');const blob=await client.assetPreview(identity);if(closed)return;if(!(blob instanceof Blob)||!blob.size||blob.size>8*1024*1024)throw Error('PREVIEW_BYTES_INVALID');const n=el(r.kind==='image'?'img':r.kind);if(r.kind==='image')n.alt='Private creative asset preview';else n.controls=true;assetUrl=URL.createObjectURL(blob);assetElement=n;n.src=assetUrl;assetDisplay.append(n);});
++ button('Add inspected asset to timeline',addClip);
++ button('Close asset preview',clearAssetPreview);
++ button('Inspect asset version',async()=>{inspection.textContent='';const r=await client.readVersion({familyId:family.value,versionId:version.value});if(!closed)inspection.textContent=`Version ${r.familyId}/${r.versionId}: ${r.kind}, asset ${r.assetId}`;});
++ button('Select asset version',async()=>{const r=await client.selectVersion({familyId:family.value,versionId:version.value,expectedRevision:Number(selectionRevision.value)});if(!closed)selectionRevision.value=r.revision;});
++ button('Refresh selection',async()=>{const r=await client.readSelection({familyId:family.value});if(!closed)selectionRevision.value=r?.revision??0;});
++ button('Refresh approval',async()=>{const r=await controller.refreshApproval();if(!closed)revision.value=r.revision;});
++ button('Check rendering status',async()=>{requireSaved();const r=await controller.renderStatus(Number(jobRevision.value));if(!closed)status.dataset.jobState=r.state;});
++ button('Approve saved cut',async()=>{requireSaved();const r=await controller.approve(rev());if(!closed){revision.value=r.revision;jobRevision.value=r.revision;}});
++ button('Withdraw approval',async()=>{clearPreview();const r=await controller.withdraw(rev());if(!closed)revision.value=r.revision;});
++ button('Render approved cut',async()=>{requireSaved();const r=await controller.render();if(!closed)status.dataset.jobState=r.state;});
++ button('Recover rendering',async()=>{requireSaved();const r=await controller.recover();if(!closed)status.dataset.jobState=r.state;});
++ button('Private preview',async()=>{requireSaved();const blob=await controller.film('preview');if(closed)return;clearPreview();url=URL.createObjectURL(blob);preview.src=url;});
++ button('Download film',async()=>{requireSaved();const blob=await controller.film('download');if(closed)return;const u=URL.createObjectURL(blob),a=el('a');a.href=u;a.download='film.mp4';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);});
++ root.append(timeline,status,preview);return ()=>{closed=true;pendingImport=null;persistent.dispose();controller.dispose();clearAssetPreview();clearPreview();root.replaceChildren();};
++}
+diff --git a/src/components/studio/mentor/creative-assets/TimelineDraft.mjs b/src/components/studio/mentor/creative-assets/TimelineDraft.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..99b04bc9f22fb5f380d7a4d8dab7b53fca1ddf4c
+--- /dev/null
++++ b/src/components/studio/mentor/creative-assets/TimelineDraft.mjs
+@@ -0,0 +1,10 @@
++const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
++const ms=x=>Number.isSafeInteger(x)&&x>=0&&x<=86400000;
++export function createTimelineDraft(){
++ let clips=[],baseline="[]";
++ const snapshot=()=>structuredClone(clips);
++ function validate(next){const ids=new Set();if(next.length>1000)throw Error('CLIP_LIMIT');for(const c of next){if(!c||![c.clipId,c.familyId,c.versionId].every(id)||ids.has(c.clipId)||!['video','audio'].includes(c.track)||![c.startMs,c.inMs,c.outMs,c.startMs+c.outMs-c.inMs].every(ms)||c.outMs<=c.inMs)throw Error('INVALID_CLIP');ids.add(c.clipId);}const video=next.filter(c=>c.track==='video').sort((a,b)=>a.startMs-b.startMs);if(video.some((c,i)=>i&&c.startMs<video[i-1].startMs+video[i-1].outMs-video[i-1].inMs))throw Error('VIDEO_OVERLAP');return next;}
++ const clean=c=>({clipId:c.clipId,familyId:c.familyId,versionId:c.versionId,track:c.track,startMs:c.startMs,inMs:c.inMs,outMs:c.outMs});
++ function commit(next){clips=validate(next.map(clean));return snapshot();}
++ return Object.freeze({snapshot,restore(){return commit(JSON.parse(baseline));},dirty:()=>JSON.stringify(clips)!==baseline,load(next){commit(next);baseline=JSON.stringify(clips);},add(c){return commit([...clips,c]);},update(clipId,patch){if(!clips.some(c=>c.clipId===clipId))throw Error('CLIP_NOT_FOUND');return commit(clips.map(c=>c.clipId===clipId?{...c,...patch,clipId}:c));},remove(clipId){if(!clips.some(c=>c.clipId===clipId))throw Error('CLIP_NOT_FOUND');return commit(clips.filter(c=>c.clipId!==clipId));}});
++}
+diff --git a/src/components/studio/mentor/creative-assets/WorkspaceDraftSession.mjs b/src/components/studio/mentor/creative-assets/WorkspaceDraftSession.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..056de10f5778c34a3ab22b814a020516bcb891ed
+--- /dev/null
++++ b/src/components/studio/mentor/creative-assets/WorkspaceDraftSession.mjs
+@@ -0,0 +1,8 @@
++import {createTimelineDraft} from './TimelineDraft.mjs';
++const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
++export function createWorkspaceDraftSession(client){
++ let binding=null,closed=false,busy=false;
++ async function run(fn){if(closed||busy)throw Error('DRAFT_UNAVAILABLE');busy=true;try{return await fn();}finally{busy=false;}}
++ function check(row,draftId){if(!row||row.draftId!==draftId||!Number.isSafeInteger(row.revision)||row.revision<1||!(row.parentCutId===null||id(row.parentCutId)))throw Error('DRAFT_RESPONSE_INVALID');const t=createTimelineDraft();t.load(row.clips);return {...row,clips:t.snapshot()};}
++ return Object.freeze({dispose(){closed=true;binding=null;},save:(draftId,parentCutId,clips)=>run(async()=>{if(!id(draftId))throw Error('DRAFT_ID_REQUIRED');const t=createTimelineDraft();t.load(clips);const expectedRevision=binding?.draftId===draftId?binding.revision:0;const row=check(await client.saveDraft({draftId,parentCutId,clips:t.snapshot(),expectedRevision}),draftId);if(closed)throw Error('DRAFT_UNAVAILABLE');if(row.revision!==expectedRevision+1||row.parentCutId!==parentCutId||JSON.stringify(row.clips)!==JSON.stringify(t.snapshot()))throw Error('DRAFT_RESPONSE_INVALID');binding={draftId,revision:row.revision};return row;}),restore:(draftId,current,apply)=>run(async()=>{if(!id(draftId))throw Error('DRAFT_ID_REQUIRED');const before=JSON.stringify(current());const row=check(await client.readDraft({draftId}),draftId);if(closed||JSON.stringify(current())!==before)throw Error('DRAFT_RESTORE_STALE');apply(row);binding={draftId,revision:row.revision};return row;})});
++}
