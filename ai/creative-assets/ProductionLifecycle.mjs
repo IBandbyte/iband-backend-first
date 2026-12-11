@@ -1,0 +1,10 @@
+import {createProductionMount} from './ProductionMount.mjs';
+// Host owns the HTTP listener and database client; this lifecycle owns admission and reconciliation.
+export function createProductionLifecycle({initialize,fallback,onError,schedulerOptions={},shutdownTimeoutMs=30000}){
+ if([initialize,fallback,onError].some(x=>typeof x!=='function'))throw Error('LIFECYCLE_DEPENDENCIES_REQUIRED');
+ if(!Number.isSafeInteger(shutdownTimeoutMs)||shutdownTimeoutMs<1)throw Error('INVALID_SHUTDOWN_TIMEOUT');
+ let state='idle',mount,scheduler,startup,shutdown;const active=new Set();
+ const unavailable=res=>{res.statusCode=503;res.setHeader('Cache-Control','no-store');res.end('Production unavailable');};
+ const http=async(req,res)=>{const path=new URL(req.url,'http://localhost').pathname;if(!/^\/(production|private-film)(\/|$)/.test(path))return fallback(req,res);if(state!=='ready')return unavailable(res);const work=Promise.resolve().then(()=>mount(req,res));active.add(work);try{return await work;}finally{active.delete(work);}};
+ return Object.freeze({http,get state(){return state;},start(){if(state!=='idle')throw Error('LIFECYCLE_BUSY');state='starting';startup=(async()=>{try{const production=await initialize();if(typeof production?.createScheduler!=='function')throw Error('SCHEDULER_REQUIRED');mount=createProductionMount({production,fallback});scheduler=production.createScheduler({...schedulerOptions,onError:async e=>{if(state==='ready'||state==='starting')state='failed';await onError(e);}});if(state==='starting'){scheduler.start();if(state==='starting')state='ready';}}catch(e){if(state==='starting')state='failed';throw e;}})();return startup;},stop(){if(shutdown)return shutdown;state='stopping';const drain=(async()=>{await startup?.catch(()=>{});await Promise.allSettled([...active]);await scheduler?.stop();state='stopped';})();shutdown=(async()=>{let timer;try{await Promise.race([drain,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('SHUTDOWN_DEADLINE_EXCEEDED')),shutdownTimeoutMs);})]);}catch(e){if(state!=='stopped')state='failed';throw e;}finally{clearTimeout(timer);}})();return shutdown;}});
+}

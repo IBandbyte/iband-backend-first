@@ -5,6 +5,8 @@ const DEFAULT_PROTECTED_PATH_PREFIXES = Object.freeze([
   "/api/movie-mentor",
   "/api/movie-mentor-recovery",
   "/studio",
+  "/production",
+  "/private-film",
 ]);
 
 function freeze(value) {

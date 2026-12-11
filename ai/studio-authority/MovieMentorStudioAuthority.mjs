@@ -295,6 +295,16 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
  }
  function canonicalPublication(){return canonicalExecution().strict;
  }
+ async function authorizeCreativeAssetProject(ownerId,projectId){
+  if(!ownerId||typeof projectId!=='string')return false;
+  const proof=await ownershipAuthority.authorizeProject({principal:{authenticated:true,principalId:ownerId},projectId});
+  if(proof?.authorized!==true)return false;
+  const [project,canonical]=await Promise.all([
+   projects.findOne({_id:projectId,ownerId}),
+   provenance.states.findOne({projectId,ownerId,ownershipRevision:proof.ownershipRevision,revoked:false}),
+  ]);
+  return Boolean(await readPublishedStudioFilm({gate,project,canonical}));
+ }
  const vaultRouter=createStudioVaultExpressRouter({authority:vault,authenticateOwner});
- return Object.freeze({authenticateOwner,withRequestAuthentication,vault,selection,provenance,gate,registration,establishAndRegister,atomicAccept,vaultRouter,bindCreatorTurn:publication.bind,canonicalPublication,canonicalExecution});
+ return Object.freeze({authenticateOwner,authorizeCreativeAssetProject,withRequestAuthentication,vault,selection,provenance,gate,registration,establishAndRegister,atomicAccept,vaultRouter,bindCreatorTurn:publication.bind,canonicalPublication,canonicalExecution});
 }

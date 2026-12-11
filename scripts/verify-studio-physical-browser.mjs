@@ -1,3 +1,4 @@
+import {prepareCreativeAssetBrowserCollections,verifyCreativeAssetsInBrowser} from './verify-studio-creative-assets-browser.mjs';
 import {saveStudioAcceptanceCreativeWork,assertStudioAcceptanceCreativeWork} from './verify-studio-creative-work-witness.mjs';
 import {mkdtemp} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -21,6 +22,7 @@ import {buildRequestDigest} from '../ai/MovieMentorTurnRuntime.js';
 import {createMovieMentorProductionInferenceSpendComposition} from '../ai/MovieMentorProductionInferenceSpendComposition.js';
 import {createMovieMentorProductionInferenceExecutionComposition} from '../ai/MovieMentorProductionInferenceExecutionComposition.js';
 import {createMovieMentorProductionInferenceSettlementComposition} from '../ai/MovieMentorProductionInferenceSettlementComposition.js';
+const assets=process.env.STUDIO_CREATIVE_ASSETS_PHYSICAL==='true';
 const gated=process.env.STUDIO_PHYSICAL_GATED==='true';
 const uri=process.env.MOVIE_MENTOR_ISOLATED_MONGO_URI;
 assert.match(uri,/^mongodb:\/\/127\.0\.0\.1:27017\/studio_browser_acceptance\?/);
@@ -46,8 +48,8 @@ let remoteMode='active',remoteReads=0,delayNextRemote=false;
 const remoteSessionIds=new Set();
 async function freePort(){const listener=net.createServer();await new Promise((r,j)=>{listener.once('error',j);listener.listen(0,'127.0.0.1',r)});const port=listener.address().port;await new Promise(r=>listener.close(r));return port;}
 async function stopChild(child){if(child&&child.exitCode===null&&child.signalCode===null){const exited=new Promise(r=>child.once('exit',r));child.kill('SIGTERM');await exited;}}
-async function launchServer(overrides={}){
- const port=await freePort();
+async function launchServer(overrides={},fixedPort){
+ const port=fixedPort??await freePort();
  const child=spawn(process.execPath,['--import','./scripts/studio-clerk-http-fixture-preload.mjs','server.js'],{env:{PATH:process.env.PATH,HOME:process.env.HOME,NODE_ENV:'test',MONGO_URI:uri,...env,IBAND_AI_PROVIDER:'openai',IBAND_AI_MODEL:'gpt-isolated',IBAND_AI_API_KEY:'isolated-only',IBAND_AI_BASE_URL:process.env.IBAND_AI_BASE_URL,...(gated?{STUDIO_ACCEPTANCE_PROVIDER_ENDPOINT:process.env.IBAND_AI_BASE_URL}:{}),MOVIE_MENTOR_ALLOWED_BROWSER_ORIGINS:'http://127.0.0.1:4173',MOVIE_MENTOR_CANONICAL_STUDIO_ENABLED:'true',MOVIE_MENTOR_CLERK_SESSION_POLICY:'remote-required',MOVIE_MENTOR_CLERK_SECRET_KEY:'sk_test_isolated_session_court',STUDIO_COURT_CLERK_ENDPOINT:'http://127.0.0.1:'+clerkFixture.address().port,PORT:String(port),...overrides},stdio:['ignore','pipe','pipe']});
  let output='';for(const stream of [child.stdout,child.stderr])stream.on('data',x=>{output+=x.toString();process.stdout.write(x)});
  try{for(let i=0;i<200;i++){if(child.exitCode!==null||child.signalCode!==null)throw Error('server exited: '+output.slice(-1000));try{if((await fetch('http://127.0.0.1:'+port+'/health')).ok&&output.includes('iBand backend listening'))return {child,port,getOutput:()=>output};}catch{}await new Promise(r=>setTimeout(r,100));}throw Error('actual server startup unavailable: '+output.slice(-1000));}catch(e){await stopChild(child);throw e;}
@@ -55,6 +57,7 @@ async function launchServer(overrides={}){
 await mongoose.connect(uri);
 try{
  const db=mongoose.connection.db;
+ if(assets)await prepareCreativeAssetBrowserCollections(db);
  for(const requirement of [...EXECUTION_REQUIRED,...SETTLEMENT_REQUIRED])await db.collection(requirement.collection).createIndex(requirement.key,{unique:true});
  await db.collection('movie_mentor_provider_operation_reality').createIndex({providerCallId:1},{unique:true});
  await db.collection('movie_mentor_result_candidate').createIndex({candidateReference:1},{unique:true});
@@ -106,7 +109,10 @@ try{
   await verifyGatedConnectivity();
   assert.equal(provider.providerRequests.shift().idempotencyKey,'acceptance-connectivity');
  }
- const actual=await launchServer();server=actual.child;backendPort=actual.port;
+ const creativeEnv=assets?{MOVIE_MENTOR_CREATIVE_ASSETS_ENABLED:'true',
+  MOVIE_MENTOR_CREATIVE_MEDIA_ROOT:await mkdtemp(tmpdir()+'/studio-creative-media-')}:{};
+ const actual=await launchServer(creativeEnv);server=actual.child;backendPort=actual.port;
+ if(assets)assert.match(actual.getOutput(),/\[mount:ok\] \/production and \/private-film/);
  assert.match(actual.getOutput(),/\[mount:ok\] \/studio/);
  const base='http://127.0.0.1:'+backendPort;
  const request=(path,headers={},body={})=>fetch(base+path,{method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(body)});
@@ -147,7 +153,7 @@ export function ClerkProvider({children,publishableKey}){
  return <Context.Provider value={value}><div aria-label="Controlled Clerk fixture"><output aria-label="StrictMode effect count">{effects}</output><button onClick={()=>{released.current=false;setGeneration(n=>n+1);setSigned(true)}}>Authenticate test session</button><button onClick={()=>authenticate(${JSON.stringify(freshSession)},'browser-owner',${JSON.stringify(freshToken)})}>Authenticate fresh test session</button><button onClick={()=>authenticate('foreign-session','foreign-browser-owner',${JSON.stringify(foreignBrowserToken)})}>Authenticate foreign test session</button><button onClick={()=>setSigned(false)}>Sign out test session</button><button onClick={()=>{released.current=true;const batch=pending.current.splice(0);for(const release of batch)release(currentToken.current);}}>Release test credential</button><button onClick={()=>{currentToken.current=${JSON.stringify(renewedToken)};}}>Rotate test session</button><button onClick={()=>setGeneration(n=>n+1)}>Refresh test auth callback</button><output aria-label="Pending test token count">{/* count polled by test through a DOM event below */}</output></div>{children}</Context.Provider>;
 }
 `);
- vite=spawn(process.execPath,[resolve(root,'node_modules/vite/bin/vite.js'),'--config',entry,'--host','127.0.0.1','--port','4173','--strictPort'],{cwd:root,env:{PATH:process.env.PATH,HOME:process.env.HOME,VITE_CLERK_PUBLISHABLE_KEY:'pk_test_isolated_entrypoint',VITE_API_BASE_URL:'http://127.0.0.1:'+backendPort},stdio:'inherit'});
+ vite=spawn(process.execPath,[resolve(root,'node_modules/vite/bin/vite.js'),'--config',entry,'--host','127.0.0.1','--port','4173','--strictPort'],{cwd:root,env:{PATH:process.env.PATH,HOME:process.env.HOME,VITE_CLERK_PUBLISHABLE_KEY:'pk_test_isolated_entrypoint',VITE_API_BASE_URL:'http://127.0.0.1:'+backendPort,...(assets?{VITE_MOVIE_MENTOR_CREATIVE_ASSETS_ENABLED:'true'}:{})},stdio:'inherit'});
  const url='http://127.0.0.1:4173/studio/';
  let ready=false;for(let i=0;i<100;i++){try{if((await fetch(url)).ok){ready=true;break}}catch{}await new Promise(r=>setTimeout(r,100))}
  assert.equal(ready,true,'Vite did not start');
@@ -185,6 +191,17 @@ export function ClerkProvider({children,publishableKey}){
  assert.equal(await sessionIdentity.textContent(),firstSession);
  console.log('GREEN APPLICATION_STUDIO_BROWSER_EXPLICIT_CREATE_DURABLE_JOURNAL_AND_RELEASE');
  console.log('GREEN APPLICATION_STUDIO_CREATE_DISPATCH_AFTER_SAME_SESSION_AUTH_RECOMPOSITION');
+ if(assets){
+  await verifyCreativeAssetsInBrowser({page,browser,base,url,projectId:filmA,token,foreignToken:foreignBrowserToken,db,
+   restart:async()=>{
+    await stopChild(server);
+    const restarted=await launchServer(creativeEnv,backendPort);
+    server=restarted.child;
+    assert.match(restarted.getOutput(),/\[mount:ok\] \/production and \/private-film/);
+   }});
+  assert.equal(provider.providerRequests.length,0);
+ }
+
  const planning=page.getByRole('group',{name:'Film planning'});
  await page.getByText('Film brief and guided prompts',{exact:true}).click();
  const briefInput=page.getByLabel('Tell me what you have in mind',{exact:true});

@@ -8,7 +8,7 @@ import {MOVIE_MENTOR_INFERENCE_SETTLEMENT_REQUIRED_UNIQUE_INDEXES as SETTLEMENT_
 
 // Explicit opt-in, closed on readiness failure; no fallback router.
 export async function mountMovieMentorStudioServerIngress({app,browserOriginAuthority,mongoStartup,env=process.env}={}){
- let mounted=false,reason='studio-disabled';
+ let mounted=false,reason='studio-disabled',creativeAssetAuthority=null;
  if(env.MOVIE_MENTOR_CANONICAL_STUDIO_ENABLED==='true'){
   reason='studio-readiness-unproven';
   try{
@@ -39,8 +39,9 @@ export async function mountMovieMentorStudioServerIngress({app,browserOriginAuth
     });
    },composed.router);
    mounted=true;reason='studio-canonical-owner-proven';
+   creativeAssetAuthority=Object.freeze({authenticateOwner:authority.authenticateOwner,authorizeCreativeAssetProject:authority.authorizeCreativeAssetProject});
   }catch{reason='studio-readiness-unproven';}
  }
  app.use('/studio',(_req,res)=>res.status(mounted?404:503).json({ok:false}));
- return Object.freeze({mounted,reason});
+ return Object.freeze({mounted,reason,creativeAssetAuthority});
 }

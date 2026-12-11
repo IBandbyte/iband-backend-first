@@ -1,0 +1,6 @@
+const valid=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
+const check=(ok,code)=>{if(!ok)throw Object.assign(new Error(code),{code});};
+export function createCreatorVersionSelection({versions,store,authorize}){
+ async function scope({actor,projectId,familyId}){check([actor,projectId,familyId].every(valid),'SELECTION_ID_INVALID');check(await authorize(actor,projectId)===true,'SELECTION_ACCESS_DENIED');return {ownerId:actor,projectId,familyId};}
+ return Object.freeze({async read(input){return await store.read(await scope(input));},async select(input){const key=await scope(input);const {versionId,expectedRevision}=input;check(valid(versionId)&&Number.isSafeInteger(expectedRevision)&&expectedRevision>=0&&expectedRevision<Number.MAX_SAFE_INTEGER,'SELECTION_INPUT_INVALID');const v=await versions.read({...key,versionId});check(v&&Object.keys(key).every(k=>v[k]===key[k])&&v.versionId===versionId&&/^[a-f0-9]{64}$/.test(v.digest),'SELECTION_VERSION_INVALID');const next={...key,versionId,versionDigest:v.digest,revision:expectedRevision+1};const saved=await store.compareAndSet(key,expectedRevision,next);check(saved&&Object.keys(next).every(k=>saved[k]===next[k]),'SELECTION_REVISION_CONFLICT');return Object.freeze({...next});}});
+}

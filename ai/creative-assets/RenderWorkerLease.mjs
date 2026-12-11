@@ -1,0 +1,6 @@
+// Expired workers are retired, never replaced automatically.
+export function createRenderWorkerLease({store,clock=Date.now,leaseMs=30000}){
+ if(!Number.isSafeInteger(leaseMs)||leaseMs<1000||leaseMs>300000)throw Error('LEASE_DURATION_INVALID');
+ const now=()=>{const n=clock();if(!Number.isSafeInteger(n)||n<0||n>Number.MAX_SAFE_INTEGER-leaseMs)throw Error('LEASE_CLOCK_INVALID');return n};
+ return Object.freeze({initial(){return now()+leaseMs},async claim(row){return store.claimDatabase?store.claimDatabase(row,leaseMs):store.claim({...row,leaseUntil:now()+leaseMs})},async renew(jobId,token){const database=typeof store.renewLeaseDatabase==="function";const t=database?0:now();const r=database?await store.renewLeaseDatabase(jobId,token,leaseMs):await store.renewLease(jobId,token,t,t+leaseMs);if(!r||r.jobId!==jobId||r.token!==token||r.state!=='running'||(!Number.isSafeInteger(r.leaseUntil)||(!database&&r.leaseUntil!==t+leaseMs)))throw Error('RENDER_LEASE_LOST');return r},async reconcile(row){if(store.expireLeaseDatabase&&row.state==="running"&&Number.isSafeInteger(row.leaseUntil))return store.expireLeaseDatabase(row.jobId,row.token,row.leaseUntil);const t=now();if(row.state!=='running'||!Number.isSafeInteger(row.leaseUntil)||row.leaseUntil>t)return row;return store.expireLease(row.jobId,row.token,row.leaseUntil,t)}});
+}
