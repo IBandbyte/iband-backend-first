@@ -15,7 +15,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - name: Verify exact application tree for Christmas acceptance
         if: github.ref == 'refs/heads/verify/christmas-studio-backend-authority'
         run: bash scripts/verify-studio-publication-tree.sh "$GITHUB_SHA"
@@ -30,6 +30,7 @@ jobs:
           node scripts/verify-creative-asset-snapshot-topology.mjs
           node scripts/verify-creative-asset-ranged-snapshot.mjs
           node scripts/verify-creative-asset-snapshot-lock-cancel.mjs
+          node scripts/verify-creative-asset-http-drain.mjs
       - name: Start isolated Mongo replica set
         run: |
           docker run -d --name studio-mongo -p 127.0.0.1:27017:27017 mongo:7 --replSet rs0 --bind_ip_all
@@ -54,7 +55,7 @@ jobs:
           git -C frontend checkout --detach FETCH_HEAD
           test "$(git -C frontend rev-parse HEAD)" = 380cae2c893a5bd3bff74092a5a3348fd26fb560
           git -C frontend apply --index --binary "$GITHUB_WORKSPACE/scripts/studio-acceptance-frontend.patch"
-          test "$(git -C frontend write-tree)" = 10057c2de3650d3e986477e82adbd7bafb58fa67
+          test "$(git -C frontend write-tree)" = 06802a10826838b43db4e9343c0e2930ea2d564a
       - name: Install browser and frontend dependencies
         run: |
           npm ci --prefix frontend --ignore-scripts --no-audit --no-fund
@@ -69,7 +70,13 @@ jobs:
         env:
           MOVIE_MENTOR_ISOLATED_MONGO_URI: mongodb://127.0.0.1:27017/studio_browser_acceptance?replicaSet=rs0
           STUDIO_CREATIVE_ASSETS_PHYSICAL: 'true'
-        run: node scripts/verify-studio-physical-browser.mjs
+        run: |
+          set -o pipefail
+          log="$(mktemp)"
+          trap 'rm -f -- "$log"' EXIT
+          node scripts/verify-studio-physical-browser.mjs | tee "$log"
+          grep -Fx 'GREEN APPLICATION_CREATIVE_DRAFT_LOST_ACK_READBACK_AND_CONFLICT_PRESERVED' "$log"
+          grep -Fx 'GREEN APPLICATION_CREATIVE_ASSET_SIGTERM_IDLE_SOCKET_DRAIN' "$log"
       - name: Remove disposable Mongo container and volumes
         if: always()
         run: |

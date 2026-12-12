@@ -305,10 +305,10 @@ index 0000000000000000000000000000000000000000..2d7ab1e50386d4aba601f53309196de9
 +}
 diff --git a/src/components/studio/mentor/creative-assets/ProductionWorkspaceView.mjs b/src/components/studio/mentor/creative-assets/ProductionWorkspaceView.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..4c2cd30f79601f0f846f33468b4e3a3a784cda7f
+index 0000000000000000000000000000000000000000..2d3ae2cf8d4b10931e26d438f31ac06e67c9818d
 --- /dev/null
 +++ b/src/components/studio/mentor/creative-assets/ProductionWorkspaceView.mjs
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,71 @@
 +import {createWorkspaceDraftSession} from './WorkspaceDraftSession.mjs';
 +import {createTimelineDraft} from './TimelineDraft.mjs';
 +// Browser DOM adapter; authentication remains in the injected client.
@@ -321,7 +321,9 @@ index 0000000000000000000000000000000000000000..4c2cd30f79601f0f846f33468b4e3a3a
 + function draw(){clips=draft.snapshot();timeline.replaceChildren(...clips.map(c=>{const li=el('li'),b=el('button',`${c.track}: ${c.familyId}/${c.versionId} at ${c.startMs} ms (${c.inMs}–${c.outMs})`);b.type='button';b.onclick=()=>{if(closed||busy)return;selected=c.clipId;family.value=c.familyId;version.value=c.versionId;track.value=c.track;start.value=c.startMs;inside.value=c.inMs;out.value=c.outMs;};li.append(b);return li;}));}
 + const values=()=>({familyId:family.value,versionId:version.value,track:track.value,startMs:Number(start.value),inMs:Number(inside.value),outMs:Number(out.value)});
 + const requireSaved=()=>{if(draft.dirty()||!savedId||cut.value!==savedId)throw Error('SAVE_EXACT_CUT_FIRST');};
-+ function button(label,fn){const b=el('button',label);controls.push(b);root.append(b);b.onclick=async()=>{if(closed||busy)return;busy=true;controls.forEach(x=>x.disabled=true);try{await fn();if(!closed)status.textContent='Completed: '+label+(['Check rendering status','Render approved cut','Recover rendering'].includes(label)?' — '+status.dataset.jobState:'');}catch(e){if(!closed)status.textContent='Operation denied: '+e.message;}finally{busy=false;if(!closed)controls.forEach(x=>x.disabled=false);}};}
++ function button(label,fn){const b=el('button',label);controls.push(b);root.append(b);b.onclick=async()=>{if(closed||busy)return;busy=true;controls.forEach(x=>x.disabled=true);try{await fn();if(!closed)status.textContent='Completed: '+label+(['Check rendering status','Render approved cut','Recover rendering'].includes(label)?' — '+status.dataset.jobState:'');}catch(e){if(!closed)status.textContent=e.message==='DRAFT_REVISION_CONFLICT'
++ ?'Draft has changed elsewhere. Your edits are still here. Save under a different draft ID to keep both versions.'
++ :'Operation denied: '+e.message;}finally{busy=false;if(!closed)controls.forEach(x=>x.disabled=false);}};}
 + const rev=()=>{const n=Number(revision.value);if(!Number.isSafeInteger(n)||n<0)throw Error('INVALID_REVISION');return n;};
 + async function inspectClip(clip){const r=await client.readVersion({familyId:clip.familyId,versionId:clip.versionId});if(closed)return false;if(!r||r.familyId!==clip.familyId||r.versionId!==clip.versionId||r.kind!==clip.track)throw Error('TIMELINE_ASSET_KIND_DENIED');return true;}
 + async function addClip(){const clip=values();if(!await inspectClip(clip)||closed)return;draft.add({clipId:crypto.randomUUID(),...clip});clearPreview();draw();}
@@ -396,15 +398,87 @@ index 0000000000000000000000000000000000000000..99b04bc9f22fb5f380d7a4d8dab7b53f
 +}
 diff --git a/src/components/studio/mentor/creative-assets/WorkspaceDraftSession.mjs b/src/components/studio/mentor/creative-assets/WorkspaceDraftSession.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..056de10f5778c34a3ab22b814a020516bcb891ed
+index 0000000000000000000000000000000000000000..50022c393a1f19e1b2586233b97e8c4c3138016f
 --- /dev/null
 +++ b/src/components/studio/mentor/creative-assets/WorkspaceDraftSession.mjs
-@@ -0,0 +1,8 @@
+@@ -0,0 +1,80 @@
 +import {createTimelineDraft} from './TimelineDraft.mjs';
-+const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
-+export function createWorkspaceDraftSession(client){
-+ let binding=null,closed=false,busy=false;
-+ async function run(fn){if(closed||busy)throw Error('DRAFT_UNAVAILABLE');busy=true;try{return await fn();}finally{busy=false;}}
-+ function check(row,draftId){if(!row||row.draftId!==draftId||!Number.isSafeInteger(row.revision)||row.revision<1||!(row.parentCutId===null||id(row.parentCutId)))throw Error('DRAFT_RESPONSE_INVALID');const t=createTimelineDraft();t.load(row.clips);return {...row,clips:t.snapshot()};}
-+ return Object.freeze({dispose(){closed=true;binding=null;},save:(draftId,parentCutId,clips)=>run(async()=>{if(!id(draftId))throw Error('DRAFT_ID_REQUIRED');const t=createTimelineDraft();t.load(clips);const expectedRevision=binding?.draftId===draftId?binding.revision:0;const row=check(await client.saveDraft({draftId,parentCutId,clips:t.snapshot(),expectedRevision}),draftId);if(closed)throw Error('DRAFT_UNAVAILABLE');if(row.revision!==expectedRevision+1||row.parentCutId!==parentCutId||JSON.stringify(row.clips)!==JSON.stringify(t.snapshot()))throw Error('DRAFT_RESPONSE_INVALID');binding={draftId,revision:row.revision};return row;}),restore:(draftId,current,apply)=>run(async()=>{if(!id(draftId))throw Error('DRAFT_ID_REQUIRED');const before=JSON.stringify(current());const row=check(await client.readDraft({draftId}),draftId);if(closed||JSON.stringify(current())!==before)throw Error('DRAFT_RESTORE_STALE');apply(row);binding={draftId,revision:row.revision};return row;})});
++
++const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
++
++export function createWorkspaceDraftSession(client) {
++  let binding = null;
++  let closed = false;
++  let busy = false;
++
++  async function run(operation) {
++    if (closed || busy) throw Error('DRAFT_UNAVAILABLE');
++    busy = true;
++    try {
++      return await operation();
++    } finally {
++      busy = false;
++    }
++  }
++
++  function checked(row, draftId) {
++    if (!row || row.draftId !== draftId || !Number.isSafeInteger(row.revision)
++        || row.revision < 1 || !(row.parentCutId === null || validId(row.parentCutId))) {
++      throw Error('DRAFT_RESPONSE_INVALID');
++    }
++    const timeline = createTimelineDraft();
++    timeline.load(row.clips);
++    return {...row, clips: timeline.snapshot()};
++  }
++
++  return Object.freeze({
++    dispose() {
++      closed = true;
++      binding = null;
++    },
++    save: (draftId, parentCutId, clips) => run(async () => {
++      if (!validId(draftId)) throw Error('DRAFT_ID_REQUIRED');
++      const timeline = createTimelineDraft();
++      timeline.load(clips);
++      const submitted = timeline.snapshot();
++      const expectedRevision = binding?.draftId === draftId ? binding.revision : 0;
++      const matches = row => row.revision === expectedRevision + 1
++        && row.parentCutId === parentCutId && JSON.stringify(row.clips) === JSON.stringify(submitted);
++      let row;
++      try {
++        row = checked(await client.saveDraft({draftId, parentCutId, clips: submitted, expectedRevision}), draftId);
++        if (!matches(row)) throw Error('DRAFT_RESPONSE_INVALID');
++      } catch (error) {
++        if (closed) throw Error('DRAFT_UNAVAILABLE');
++        let stored;
++        try {
++          const result = await client.readDraft({draftId});
++          if (result !== null) stored = checked(result, draftId);
++        } catch {
++          // Unavailable or untrusted read-back supplies no revision authority.
++        }
++        if (closed) throw Error('DRAFT_UNAVAILABLE');
++        if (!stored) throw error;
++        if (!matches(stored)) {
++          // Keep the local clips and original binding. A retry must never
++          // treat someone else's newer revision as permission to overwrite it.
++          if (stored.revision > expectedRevision) throw Error('DRAFT_REVISION_CONFLICT');
++          throw error;
++        }
++        row = stored;
++      }
++      if (closed) throw Error('DRAFT_UNAVAILABLE');
++      binding = {draftId, revision: row.revision};
++      return row;
++    }),
++    restore: (draftId, current, apply) => run(async () => {
++      if (!validId(draftId)) throw Error('DRAFT_ID_REQUIRED');
++      const before = JSON.stringify(current());
++      const row = checked(await client.readDraft({draftId}), draftId);
++      if (closed || JSON.stringify(current()) !== before) throw Error('DRAFT_RESTORE_STALE');
++      apply(row);
++      binding = {draftId, revision: row.revision};
++      return row;
++    }),
++  });
 +}

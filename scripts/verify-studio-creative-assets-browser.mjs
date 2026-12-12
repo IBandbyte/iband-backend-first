@@ -104,10 +104,18 @@ export async function verifyCreativeAssetsInBrowser({
    assert.equal(writes,1,'must confirm through read-back, not replay the write');
 
    // A divergent durable revision must not be adopted as the basis of a retry.
-   const separateEdit=[{...saved.clips[0],outMs:360}];
-   assert.equal((await api('saveDraft',await ownerCredential(),{
-    draftId:'draft-a',parentCutId:null,clips:separateEdit,expectedRevision:1
-   })).status,200);
+   const foreign=await foreignCredential();
+   const owner=await ownerCredential();
+   const writeDraft=(credential,outMs)=>api('saveDraft',credential,{
+    draftId:'draft-a',parentCutId:null,clips:[{...saved.clips[0],outMs}],expectedRevision:1
+   });
+   assert.equal((await api('readDraft',foreign,{draftId:'draft-a'})).status,403);
+   assert.equal((await writeDraft(foreign,300)).status,403);
+   assert.deepEqual(await drafts.findOne(key),saved);
+   const competing=[320,360];
+   const outcomes=await Promise.all(competing.map(length=>writeDraft(owner,length)));
+   assert.deepEqual(outcomes.map(result=>result.status).sort(),[200,409]);
+   const separateEdit=[{...saved.clips[0],outMs:competing[outcomes.findIndex(result=>result.status===200)]}];
    await root.getByRole('button',{name:'Save unfinished draft',exact:true}).click();
    await root.getByText('Draft has changed elsewhere. Your edits are still here. Save under a different draft ID to keep both versions.').waitFor({timeout:12000});
    const unchanged=await drafts.findOne(key);
