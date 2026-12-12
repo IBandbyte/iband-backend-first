@@ -1,6 +1,6 @@
 import {createCreativeAssetAcceptanceMediaRoot,prepareCreativeAssetBrowserCollections,verifyCreativeAssetsInBrowser} from './verify-studio-creative-assets-browser.mjs';
 import {saveStudioAcceptanceCreativeWork,assertStudioAcceptanceCreativeWork} from './verify-studio-creative-work-witness.mjs';
-import {mkdtemp} from 'node:fs/promises';
+import {chmod,mkdir,mkdtemp,readdir,rm,symlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {initializeFixtureLedger,readFixtureEnvelopeReviews} from './studio-spend/fixture-admission.mjs';
 import {verifyGatedConnectivity} from './check-studio-gated-connectivity.mjs';
@@ -108,6 +108,38 @@ try{
   process.env.STUDIO_ACCEPTANCE_PROVIDER_ENDPOINT=process.env.IBAND_AI_BASE_URL;
   await verifyGatedConnectivity();
   assert.equal(provider.providerRequests.shift().idempotencyKey,'acceptance-connectivity');
+ }
+ if(assets){
+  const deniedRoot=await mkdtemp(tmpdir()+'/studio-denied-media-');
+  const publicRoot=resolve(deniedRoot,'public-root');
+  const alias=resolve(deniedRoot,'alias');
+  const privateRoot=await createCreativeAssetAcceptanceMediaRoot();
+  try{
+   await mkdir(publicRoot,{mode:0o700});
+   await chmod(publicRoot,0o755);
+   await symlink(privateRoot.root,alias,'dir');
+   for(const badRoot of [undefined,publicRoot,alias]){
+    const unavailable=await launchServer({MOVIE_MENTOR_CREATIVE_ASSETS_ENABLED:'true',
+      ...(badRoot?{MOVIE_MENTOR_CREATIVE_MEDIA_ROOT:badRoot}:{})});
+    try{
+     assert.match(unavailable.getOutput(),/\[mount:closed\] \/production and \/private-film/);
+     const headers={authorization:'Bearer '+token};
+     const hostname='http://127.0.0.1:'+unavailable.port;
+     const work=await fetch(hostname+'/production/project/readDraft',{method:'POST',headers});
+     const film=await fetch(hostname+'/private-film/preview/project/cut',{headers});
+     assert.equal(work.status,503);
+     assert.equal(film.status,503);
+     assert.equal((await fetch(hostname+'/health')).status,200);
+    }finally{await stopChild(unavailable.child);}
+   }
+   assert.deepEqual(await readdir(publicRoot),[]);
+   assert.deepEqual(await readdir(privateRoot.root),[]);
+   assert.equal(provider.providerRequests.length,0);
+   console.log('GREEN APPLICATION_CREATIVE_ASSET_UNSAFE_STORAGE_STARTUP_DENIED');
+  }finally{
+   await privateRoot.discard();
+   await rm(deniedRoot,{recursive:true,force:true});
+  }
  }
  if(assets)privateMedia=await createCreativeAssetAcceptanceMediaRoot();
  const creativeEnv=privateMedia?{MOVIE_MENTOR_CREATIVE_ASSETS_ENABLED:'true',

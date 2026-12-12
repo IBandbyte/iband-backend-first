@@ -13,11 +13,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
+          fetch-depth: 3
+      - name: Verify exact application tree for Christmas acceptance
+        if: github.ref == 'refs/heads/verify/christmas-studio-backend-authority'
+        run: bash scripts/verify-studio-publication-tree.sh "$GITHUB_SHA"
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify physical private media snapshot authority
+        run: |
+          node scripts/verify-creative-asset-full-snapshot.mjs
+          node scripts/verify-creative-asset-response-close.mjs
+          node scripts/verify-creative-asset-snapshot-topology.mjs
+          node scripts/verify-creative-asset-ranged-snapshot.mjs
+          node scripts/verify-creative-asset-snapshot-lock-cancel.mjs
       - name: Start isolated Mongo replica set
         run: |
           docker run -d --name studio-mongo -p 127.0.0.1:27017:27017 mongo:7 --replSet rs0 --bind_ip_all
