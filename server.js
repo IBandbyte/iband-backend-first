@@ -4,6 +4,7 @@ import mongoose from "mongoose";
 import {prepareMovieMentorCreativeAssetIngress} from "./ai/creative-assets/MovieMentorCreativeAssetIngress.mjs";
 import { prepareMovieMentorCreatorMongoConnection } from "./ai/MovieMentorCreatorMongoStartupPreparation.js";
 import { registerMovieMentorCreatorGatewayRecovery } from "./ai/MovieMentorCreatorGatewayRecovery.js";
+import {createProductionHttpDrain} from "./ai/creative-assets/ProductionHttpDrain.mjs";
 import { createMovieMentorCreatorStateAtomicCompositionFromMongoose } from "./ai/MovieMentorCreatorStateAtomicComposition.js";
 import { assertMovieMentorCreatorGatewayAtomicMountReadiness } from "./ai/MovieMentorCreatorGatewayAtomicMountGate.js";
 import cors from "cors";
@@ -97,17 +98,20 @@ await mountMovieMentorNativeProjectCreationIngress();const creatorMongoStartup=a
   console.warn("[mount:closed] /production and /private-film (creative asset readiness unproven)");
  }
 }
-const initialCreatorGatewayMount=await mountMovieMentorCreatorGateway();await mountMovieMentorReadOnlyRecoveryIngress();registerMovieMentorCreatorGatewayRecovery({initialMount:initialCreatorGatewayMount,prepare:prepareMovieMentorCreatorMongoConnection,mount:mountMovieMentorCreatorGateway,onResult:async result=>{console.log(`[mount:${result.mounted?"ok":"closed"}] /api/movie-mentor (recovery: ${result.reason}; attempt ${result.attempts})`);if(result.mounted===true)await mountMovieMentorReadOnlyRecoveryIngress();}});const recoveryMount=await assembleMovieMentorJourneyRecoveryProductionBoot({app});console.log(`[mount:${recoveryMount.mounted?"ok":"closed"}] ${recoveryMount.basePath} (${recoveryMount.reason})`);const PORT=process.env.PORT||3000;const listener=app.listen(PORT,()=>console.log(`iBand backend listening on ${PORT}`));
+const initialCreatorGatewayMount=await mountMovieMentorCreatorGateway();await mountMovieMentorReadOnlyRecoveryIngress();const creatorGatewayRecovery=registerMovieMentorCreatorGatewayRecovery({initialMount:initialCreatorGatewayMount,prepare:prepareMovieMentorCreatorMongoConnection,mount:mountMovieMentorCreatorGateway,onResult:async result=>{console.log(`[mount:${result.mounted?"ok":"closed"}] /api/movie-mentor (recovery: ${result.reason}; attempt ${result.attempts})`);if(result.mounted===true)await mountMovieMentorReadOnlyRecoveryIngress();}});const recoveryMount=await assembleMovieMentorJourneyRecoveryProductionBoot({app});console.log(`[mount:${recoveryMount.mounted?"ok":"closed"}] ${recoveryMount.basePath} (${recoveryMount.reason})`);const PORT=process.env.PORT||3000;const onListen=()=>console.log(`iBand backend listening on ${PORT}`);
+const mediaHttpDrain=creativeAssets?createProductionHttpDrain(app):null;
+if(mediaHttpDrain)mediaHttpDrain.server.listen(PORT,onListen);
+else app.listen(PORT,onListen);
 if(creativeAssets){
  let stopping=false;
  const shutdown=async()=>{
   if(stopping)return;
   stopping=true;
-  const closed=new Promise(resolve=>listener.close(resolve));
+  creatorGatewayRecovery.stop();
   try{
-   await creativeAssets.stop();
-   await closed;
+   const outcomes=await Promise.allSettled([creativeAssets.stop(),mediaHttpDrain.close()]);
    await mongoose.disconnect();
+   if(outcomes.some(outcome=>outcome.status==='rejected'))throw Error('SERVICE_DRAIN_FAILED');
   }catch{
    console.error('[creative-assets] graceful shutdown failed');
    process.exitCode=1;

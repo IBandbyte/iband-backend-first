@@ -232,7 +232,15 @@ export function ClerkProvider({children,publishableKey}){
  if(assets){
   await verifyCreativeAssetsInBrowser({page,browser,base,url,projectId:filmA,token,foreignToken:foreignBrowserToken,db,
    restart:async()=>{
-    await stopChild(server);
+    const idle=net.createConnection({host:'127.0.0.1',port:backendPort});
+    try{
+     await new Promise((resolve,reject)=>{idle.once('connect',resolve);idle.once('error',reject);});
+     const exit=new Promise(resolve=>server.once('exit',(code,signal)=>resolve({code,signal})));
+     const exited=Promise.race([exit,new Promise(resolve=>setTimeout(resolve,8000,'timeout').unref())]);
+     assert.equal(server.kill('SIGTERM'),true);
+     assert.deepEqual(await exited,{code:0,signal:null},'SIGTERM must drain with an open speculative socket');
+    }finally{idle.destroy();}
+    console.log('GREEN APPLICATION_CREATIVE_ASSET_SIGTERM_IDLE_SOCKET_DRAIN');
     const restarted=await launchServer(creativeEnv,backendPort);
     server=restarted.child;
     assert.match(restarted.getOutput(),/\[mount:ok\] \/production and \/private-film/);

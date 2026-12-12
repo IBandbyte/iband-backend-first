@@ -83,7 +83,44 @@ export async function verifyCreativeAssetsInBrowser({
  await root.getByLabel('Source end ms').fill('480');
  await action(root,'Add inspected asset to timeline');
  await root.getByLabel('Persistent draft ID').fill('draft-a');
- await action(root,'Save unfinished draft');
+ if(witness==='controlled'){
+  const endpoint=base+'/production/'+projectId+'/saveDraft';
+  const drafts=db.collection(CREATIVE_ASSET_COLLECTIONS.drafts);
+  const key={projectId,draftId:'draft-a'};
+  let writes=0;
+  await page.route(endpoint,async route=>{
+   if(route.request().method()!=='POST')return route.continue();
+   writes++;
+   if(writes!==1)return route.continue();
+   const committed=await route.fetch();
+   assert.equal(committed.status(),200);
+   await route.abort('failed');
+  });
+  try{
+   await action(root,'Save unfinished draft');
+   const saved=await drafts.findOne(key);
+   assert.equal(saved.revision,1);
+   assert.equal(saved.clips.length,1);
+   assert.equal(writes,1,'must confirm through read-back, not replay the write');
+
+   // A divergent durable revision must not be adopted as the basis of a retry.
+   const separateEdit=[{...saved.clips[0],outMs:360}];
+   assert.equal((await api('saveDraft',await ownerCredential(),{
+    draftId:'draft-a',parentCutId:null,clips:separateEdit,expectedRevision:1
+   })).status,200);
+   await root.getByRole('button',{name:'Save unfinished draft',exact:true}).click();
+   await root.getByText('Draft has changed elsewhere. Your edits are still here. Save under a different draft ID to keep both versions.').waitFor({timeout:12000});
+   const unchanged=await drafts.findOne(key);
+   assert.equal(unchanged.revision,2);
+   assert.deepEqual(unchanged.clips,separateEdit);
+   await root.getByRole('button',{name:/video: family-a\/version-a .*480/}).waitFor();
+   await root.getByLabel('Persistent draft ID').fill('draft-recovered-copy');
+   await action(root,'Save unfinished draft');
+   assert.equal((await drafts.findOne({projectId,draftId:'draft-recovered-copy'})).clips[0].outMs,480);
+   assert.equal(writes,3,'uncertain and conflicting saves each get one write');
+   console.log('GREEN APPLICATION_CREATIVE_DRAFT_LOST_ACK_READBACK_AND_CONFLICT_PRESERVED');
+  }finally{await page.unroute(endpoint);}
+ }else await action(root,'Save unfinished draft');
  await root.getByLabel('New or existing cut ID').fill('cut-a');
  await action(root,'Save cut');
  assert.equal(await db.collection(CREATIVE_ASSET_COLLECTIONS.approvals).countDocuments({projectId}),0);

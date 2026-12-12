@@ -1,0 +1,144 @@
+{
+  "automatic_retries": false,
+  "unknown_outcome": "hold",
+  "attempts": [
+    {
+      "id": "count-connectivity",
+      "stage": "token_count",
+      "for": "connectivity",
+      "turn": 0,
+      "pricing_evidence": "synthetic-only",
+      "worst_case_fee_micro_usd": 1000
+    },
+    {
+      "id": "connectivity",
+      "turn": 0,
+      "stage": "connectivity",
+      "fixed_model_identity": "synthetic-demo",
+      "pricing_evidence": "synthetic-only",
+      "bound_evidence": "synthetic-only",
+      "maximum_total_input_tokens": 60000,
+      "maximum_total_output_tokens": 1024,
+      "output_bound_includes_reasoning": true,
+      "worst_case_input_micro_usd_per_million": 250000,
+      "worst_case_output_micro_usd_per_million": 500000,
+      "minimum_charge_micro_usd": 0,
+      "surcharges_micro_usd": 0
+    },
+    {
+      "id": "count-semantic",
+      "stage": "token_count",
+      "for": "semantic",
+      "turn": 1,
+      "pricing_evidence": "synthetic-only",
+      "worst_case_fee_micro_usd": 1000
+    },
+    {
+      "id": "semantic",
+      "turn": 1,
+      "stage": "semantic",
+      "fixed_model_identity": "synthetic-demo",
+      "pricing_evidence": "synthetic-only",
+      "bound_evidence": "synthetic-only",
+      "maximum_total_input_tokens": 60000,
+      "maximum_total_output_tokens": 1024,
+      "output_bound_includes_reasoning": true,
+      "worst_case_input_micro_usd_per_million": 250000,
+      "worst_case_output_micro_usd_per_million": 500000,
+      "minimum_charge_micro_usd": 0,
+      "surcharges_micro_usd": 0
+    },
+    {
+      "id": "count-story",
+      "stage": "token_count",
+      "for": "story",
+      "turn": 1,
+      "pricing_evidence": "synthetic-only",
+      "worst_case_fee_micro_usd": 1000
+    },
+    {
+      "id": "story",
+      "turn": 1,
+      "stage": "story",
+      "fixed_model_identity": "synthetic-demo",
+      "pricing_evidence": "synthetic-only",
+      "bound_evidence": "synthetic-only",
+      "maximum_total_input_tokens": 60000,
+      "maximum_total_output_tokens": 1024,
+      "output_bound_includes_reasoning": true,
+      "worst_case_input_micro_usd_per_million": 250000,
+      "worst_case_output_micro_usd_per_million": 500000,
+      "minimum_charge_micro_usd": 0,
+      "surcharges_micro_usd": 0
+    },
+    {
+      "id": "count-character",
+      "stage": "token_count",
+      "for": "character",
+      "turn": 1,
+      "pricing_evidence": "synthetic-only",
+      "worst_case_fee_micro_usd": 1000
+    },
+    {
+      "id": "character",
+      "turn": 1,
+      "stage": "character",
+      "fixed_model_identity": "synthetic-demo",
+      "pricing_evidence": "synthetic-only",
+      "bound_evidence": "synthetic-only",
+      "maximum_total_input_tokens": 60000,
+      "maximum_total_output_tokens": 1024,
+      "output_bound_includes_reasoning": true,
+      "worst_case_input_micro_usd_per_million": 250000,
+      "worst_case_output_micro_usd_per_million": 500000,
+      "minimum_charge_micro_usd": 0,
+      "surcharges_micro_usd": 0
+    },
+    {
+      "id": "count-continuity",
+      "stage": "token_count",
+      "for": "continuity",
+      "turn": 1,
+      "pricing_evidence": "synthetic-only",
+      "worst_case_fee_micro_usd": 1000
+    },
+    {
+      "id": "continuity",
+      "turn": 1,
+      "stage": "continuity",
+      "fixed_model_identity": "synthetic-demo",
+      "pricing_evidence": "synthetic-only",
+      "bound_evidence": "synthetic-only",
+      "maximum_total_input_tokens": 60000,
+      "maximum_total_output_tokens": 1024,
+      "output_bound_includes_reasoning": true,
+      "worst_case_input_micro_usd_per_million": 250000,
+      "worst_case_output_micro_usd_per_million": 500000,
+      "minimum_charge_micro_usd": 0,
+      "surcharges_micro_usd": 0
+    },
+    {
+      "id": "count-synthesis",
+      "stage": "token_count",
+      "for": "synthesis",
+      "turn": 1,
+      "pricing_evidence": "synthetic-only",
+      "worst_case_fee_micro_usd": 1000
+    },
+    {
+      "id": "synthesis",
+      "turn": 1,
+      "stage": "synthesis",
+      "fixed_model_identity": "synthetic-demo",
+      "pricing_evidence": "synthetic-only",
+      "bound_evidence": "synthetic-only",
+      "maximum_total_input_tokens": 60000,
+      "maximum_total_output_tokens": 1024,
+      "output_bound_includes_reasoning": true,
+      "worst_case_input_micro_usd_per_million": 250000,
+      "worst_case_output_micro_usd_per_million": 500000,
+      "minimum_charge_micro_usd": 0,
+      "surcharges_micro_usd": 0
+    }
+  ]
+}

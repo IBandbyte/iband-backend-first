@@ -19,6 +19,9 @@ class FixtureJourneyBroker:
         self.timeout = timeout
         self._credential = credential
 
+    def _connection(self):
+        return http.client.HTTPConnection("127.0.0.1", self.port, timeout=self.timeout)
+
     def submit(self, request):
         if not isinstance(request, dict) or request.keys() != {"operation", "wire"}:
             raise Denied("only reviewed fixture submissions are supported")
@@ -32,7 +35,7 @@ class FixtureJourneyBroker:
         path = "/v1/responses/input_tokens" if stage == "count" else "/v1/responses"
         receipt = None
         try:
-            with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=self.timeout)) as client:
+            with closing(self._connection()) as client:
                 client.request("POST", path, wire, {
                     "Authorization": "Bearer " + self._credential,
                     "Content-Type": "application/json",
