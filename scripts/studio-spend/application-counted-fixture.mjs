@@ -1,7 +1,8 @@
 import {createHash, randomBytes, timingSafeEqual} from 'node:crypto';
 import {execFileSync, spawn} from 'node:child_process';
-import {open, mkdtemp, mkdir, rm} from 'node:fs/promises';
+import {lstat, open, mkdtemp, mkdir, rm} from 'node:fs/promises';
 import {createServer} from 'node:http';
+import {createConnection} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
@@ -52,6 +53,33 @@ function custodian(directory, witness) {
   };
 }
 
+function namespacedCustodian(path) {
+  return {
+    async send(message) {
+      const command = message.command === 'bootstrap' ? {command:'ping'} : message;
+      const connection = createConnection({path});
+      connection.setTimeout(10000,()=>connection.destroy(Error('Namespaced broker timeout')));
+      try {
+        await new Promise((resolve,reject)=>{
+          connection.once('error',reject);
+          connection.once('connect',resolve);
+        });
+        connection.write(JSON.stringify(command)+'\n');
+        const output=createInterface({input:connection})[Symbol.asyncIterator]();
+        const line=await output.next();
+        if (line.done || line.value.length>2_000_000) throw Error('Namespaced broker unavailable');
+        const reply=JSON.parse(line.value);
+        return reply.ready ? {anchor:{binding:reply.binding}} : reply;
+      } finally {connection.destroy();}
+    },
+    async close() {},
+    async verifyPrivateProcess() {
+      // The runner separately verifies the worker only mounts this IPC socket.
+      if (!(await lstat(path)).isSocket()) throw Error('Namespaced broker IPC is not a socket');
+    },
+  };
+}
+
 async function readWire(req) {
   const chunks = [];
   let size = 0;
@@ -64,16 +92,23 @@ async function readWire(req) {
 }
 
 export async function startCountedApplicationFixture(plan, {createResult=fixtureStructuredResult}={}) {
-  const directory = await mkdtemp(join(tmpdir(),'studio-counted-app-'));
-  const witnessRoot = join(directory, 'independent-witness');
-  await mkdir(witnessRoot, {mode:0o700});
-  const witness = join(witnessRoot, 'witness.sqlite');
+  const external = process.env.STUDIO_COUNTED_BROKER_SOCKET;
+  const directory = external ? null : await mkdtemp(join(tmpdir(),'studio-counted-app-'));
+  const witness = directory ? join(directory,'independent-witness','witness.sqlite') : null;
+  if (directory) await mkdir(join(directory,'independent-witness'), {mode:0o700});
   let worker, server;
   try {
-    execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-noenc','-days','1',
-      '-subj','/CN=studio-provider.test','-addext','subjectAltName=DNS:studio-provider.test',
-      '-keyout',join(directory,'fixture-key.pem'),'-out',join(directory,'fixture-cert.pem')],{stdio:'ignore'});
-    worker = custodian(directory,witness);
+    if (external) {
+      if (external !== '/runner/ipc/broker.sock' || process.env.STUDIO_PHYSICAL_GATED !== 'true') {
+        throw Error('Namespaced broker path denied');
+      }
+      worker=namespacedCustodian(external);
+    } else {
+      execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-noenc','-days','1',
+        '-subj','/CN=studio-provider.test','-addext','subjectAltName=DNS:studio-provider.test',
+        '-keyout',join(directory,'fixture-key.pem'),'-out',join(directory,'fixture-cert.pem')],{stdio:'ignore'});
+      worker = custodian(directory,witness);
+    }
     const {anchor} = await worker.send({command:'bootstrap', plan});
     if (!anchor) throw Error('Counted broker did not establish authority');
     await worker.verifyPrivateProcess();
@@ -127,8 +162,10 @@ export async function startCountedApplicationFixture(plan, {createResult=fixture
         if (busy) throw Error('Counted broker is busy');
         busy=true;
         try {
-          await worker.close();
-          worker=custodian(directory,witness);
+          if (!external) {
+            await worker.close();
+            worker=custodian(directory,witness);
+          }
           const {anchor:reopened}=await worker.send({command:'reopen',anchor});
           if (reopened?.binding!==anchor.binding) throw Error('Counted broker anchor changed');
           await worker.verifyPrivateProcess();
@@ -138,13 +175,13 @@ export async function startCountedApplicationFixture(plan, {createResult=fixture
         server.closeAllConnections();
         await new Promise(resolve=>server.close(resolve));
         await worker.close();
-        await rm(directory,{recursive:true,force:true});
+        if (directory) await rm(directory,{recursive:true,force:true});
       },
     };
   } catch(error) {
     if (server?.listening) await new Promise(resolve=>server.close(resolve));
     if (worker) await worker.close();
-    await rm(directory,{recursive:true,force:true});
+    if (directory) await rm(directory,{recursive:true,force:true});
     throw error;
   }
 }

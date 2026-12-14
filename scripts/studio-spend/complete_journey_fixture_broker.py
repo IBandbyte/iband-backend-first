@@ -22,6 +22,13 @@ class FixtureJourneyBroker:
     def _connection(self):
         return http.client.HTTPConnection("127.0.0.1", self.port, timeout=self.timeout)
 
+    def _headers(self, operation):
+        return {
+            "Authorization": "Bearer " + self._credential,
+            "Content-Type": "application/json",
+            "Idempotency-Key": operation,
+        }
+
     def submit(self, request):
         if not isinstance(request, dict) or request.keys() != {"operation", "wire"}:
             raise Denied("only reviewed fixture submissions are supported")
@@ -36,11 +43,7 @@ class FixtureJourneyBroker:
         receipt = None
         try:
             with closing(self._connection()) as client:
-                client.request("POST", path, wire, {
-                    "Authorization": "Bearer " + self._credential,
-                    "Content-Type": "application/json",
-                    "Idempotency-Key": operation,
-                })
+                client.request("POST", path, wire, self._headers(operation))
                 response = client.getresponse()
                 body = response.read(65537)
                 if response.status == 200 and len(body) <= 65536:

@@ -92,11 +92,23 @@ class CountedJourneyLedger:
 
     _application = False
 
+    @staticmethod
+    def _prepare_witness(path, witness):
+        witness = private_path(witness)
+        if path.parent == witness.parent:
+            raise Denied("separate private replay witness required")
+        return witness
+
+    _create_witness = staticmethod(create_witness)
+    @staticmethod
+    def _witness_mutation(*args):
+        return witness_mutation(*args)
+
     def __init__(self, path, witness, anchor):
         self.path = private_path(path)
-        self.witness = private_path(witness)
-        if type(anchor) is not CountedAnchor or self.path.parent == self.witness.parent:
-            raise Denied("separate private replay witness and trusted anchor required")
+        self.witness = self._prepare_witness(self.path, witness)
+        if type(anchor) is not CountedAnchor:
+            raise Denied("trusted replay witness anchor required")
         self.anchor = anchor
         self._ledger_id = (anchor.device, anchor.inode)
         self._witness_id = (anchor.witness_device, anchor.witness_inode)
@@ -104,9 +116,8 @@ class CountedJourneyLedger:
     @classmethod
     def create(cls, path, witness, plans, *, ceiling=MAX_COST):
         total, rows = _reserve(plans, ceiling)
-        path, witness = private_path(path), private_path(witness)
-        if path.parent == witness.parent:
-            raise Denied("separate private replay witness required")
+        path = private_path(path)
+        witness = cls._prepare_witness(path, witness)
         create_private_database(path)
         ledger_id = identity(path)
         binding = secrets.token_hex(32)
@@ -126,7 +137,7 @@ class CountedJourneyLedger:
             db.executemany("""INSERT INTO stages
                 (position,stage,template,max_input,max_output,count_reserve,generation_reserve,phase)
                 VALUES (?,?,?,?,?,?,?,'unsealed')""", [(i, *row) for i, row in enumerate(rows)])
-            witness_id = create_witness(witness, binding, _state(db))
+            witness_id = cls._create_witness(witness, binding, _state(db))
             require_identity(path, ledger_id)
         return total, CountedAnchor(binding, *ledger_id, *witness_id)
 
@@ -138,7 +149,7 @@ class CountedJourneyLedger:
             expected = db.execute("SELECT binding, application FROM journey").fetchall()
             if expected != [(self.anchor.binding, self._application)]:
                 raise Denied("untrusted counted journey identity")
-            with witness_mutation(self.witness, self._witness_id, self.anchor.binding, lambda: _state(db)):
+            with self._witness_mutation(self.witness, self._witness_id, self.anchor.binding, lambda: _state(db)):
                 yield db
                 require_identity(self.path, self._ledger_id)
 
