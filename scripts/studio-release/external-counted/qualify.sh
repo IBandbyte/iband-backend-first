@@ -7,6 +7,8 @@ previous=$(realpath "${3:?prior certified fixture envelope evidence required}")
 result=$(realpath "${4:?private evidence directory required}")
 scenario=${5:-full}
 case "$scenario" in full|lost|redirect|tls-name) ;; *) exit 2;; esac
+profile=${STUDIO_QUALIFY_PROFILE:-standard}
+case "$profile" in standard|compact|observe) ;; *) echo "Unknown runner profile" >&2; exit 2;; esac
 front_tree=06802a10826838b43db4e9343c0e2930ea2d564a
 test "$(git -C "$frontend" rev-parse HEAD^{tree})" = "$front_tree"
 git -C "$backend" diff --quiet HEAD
@@ -53,6 +55,24 @@ for runtime in /usr/bin /usr/lib /usr/lib64 /etc/ssl/openssl.cnf; do
   hard+=(--mount "type=bind,source=$runtime,target=$runtime,readonly")
 done
 common=(--mount "$(mount_role plan ,readonly)")
+small_role=()
+worker_role=()
+if [[ $profile == compact ]]; then
+ small_role=(--memory 128m --memory-swap 128m)
+ worker_role=(--memory 3g --memory-swap 3g --cpus 2)
+fi
+measure_role() {
+  local role=$1 limit=$2
+  d exec "$tag-$role" sh -ec '
+    limit=$(cat /sys/fs/cgroup/memory.max)
+    swap=$(cat /sys/fs/cgroup/memory.swap.max)
+    peak=$(cat /sys/fs/cgroup/memory.peak)
+    printf "ROLE_MEMORY role=%s limit_bytes=%s peak_bytes=%s swap_limit_bytes=%s\n" "$2" "$limit" "$peak" "$swap"
+    test "$limit" = "$1"
+    test "$swap" = 0
+    grep -qx "oom_kill 0" /sys/fs/cgroup/memory.events
+  ' _ "$limit" "$role"
+}
 provider_mode=origin
 certname=studio-provider.test
 if [[ $scenario == redirect ]]; then provider_mode=redirect-origin; fi
@@ -83,19 +103,19 @@ wait_for() {
 }
 if [[ -n ${STUDIO_INDEPENDENT_WITNESS_DIR:-} ]]; then
  witness_mount="type=bind,source=$(realpath "$STUDIO_INDEPENDENT_WITNESS_DIR"),target=/runner/witness,readonly"
- witness_scope=separate-administrator-supplied
+ witness_scope=operator-supplied-socket-administration-unverified
 else
  witness_mount=$(mount_role witness ,readonly)
  witness_scope=local-namespace-only
- d run -d "${hard[@]}" --name "$tag-witness" --mount "$(mount_role witness)" \
+ d run -d "${hard[@]}" "${small_role[@]}" --name "$tag-witness" --mount "$(mount_role witness)" \
    --mount "$(mount_role witness-storage)" "$tag" witness >/dev/null
  wait_for "$tag-witness" WITNESS_READY
 fi
-d run -d "${hard[@]}" --name "$tag-provider" --mount "$(mount_role provider)" \
+d run -d "${hard[@]}" "${small_role[@]}" --name "$tag-provider" --mount "$(mount_role provider)" \
   --mount "$(mount_role trust ,readonly)" --mount "$(mount_role trace)" \
   --mount "$(mount_role origin-identity ,readonly)" "$tag" "$provider_mode" >/dev/null
 wait_for "$tag-provider" TLS_ORIGIN_READY
-d run -d "${hard[@]}" --name "$tag-broker" "${common[@]}" --mount "$witness_mount" \
+d run -d "${hard[@]}" "${small_role[@]}" --name "$tag-broker" "${common[@]}" --mount "$witness_mount" \
   --mount "$(mount_role ipc)" --mount "$(mount_role provider ,readonly)" --mount "$(mount_role trace ,readonly)" \
   --mount "$(mount_role trust ,readonly)" --mount "$(mount_role ledger)" --mount "$(mount_role authority)" \
   "$tag" broker >/dev/null
@@ -104,7 +124,7 @@ probe() {
  d run --rm "${hard[@]}" "${common[@]}" --mount "$(mount_role ipc ,readonly)" \
    --entrypoint /usr/bin/python3 "$tag" -Bu /runner-code/probe.py "$1"
 }
-printf 'backend_tree=%s frontend_tree=%s witness=%s scenario=%s\n' "$backend_tree" "$front_tree" "$witness_scope" "$scenario"
+printf 'backend_tree=%s frontend_tree=%s witness=%s scenario=%s profile=%s\n' "$backend_tree" "$front_tree" "$witness_scope" "$scenario" "$profile"
 namespaces() {
   d inspect --format '{{.HostConfig.NetworkMode}} {{range .Mounts}}{{.Destination}} {{end}}' "$@"
 }
@@ -147,7 +167,7 @@ d exec "$tag-broker" /bin/sh -ec '
   cp /runner/ledger/journey.sqlite /runner/ledger/before-dispatch
   sha256sum /runner/ledger/before-dispatch
 '
-d run -d "${hard[@]}" --name "$tag-worker" --mount "$(mount_role ipc ,readonly)" \
+d run -d "${hard[@]}" "${worker_role[@]}" --name "$tag-worker" --mount "$(mount_role ipc ,readonly)" \
   --tmpfs /work:exec,size=640m "${mounts[@]}" --tmpfs /tmp:exec,size=768m \
   --entrypoint /bin/sleep "$tag" infinity >/dev/null
 get_ns() { d exec "$1" readlink /proc/self/ns/net; }
@@ -163,6 +183,14 @@ if [[ $witness_scope == local-namespace-only ]]; then
  printf 'WITNESS_NAMESPACE %s\n' "$witness_ns"
 fi
 namespaces "$tag-worker"
+if [[ $profile == compact ]]; then
+ d exec "$tag-worker" sh -ec '
+  set -- $(cat /sys/fs/cgroup/cpu.max)
+  test "$1" -eq "$(($2 * 2))"
+  printf "WORKER_CPU quota_usec=%s period_usec=%s\n" "$1" "$2"
+ '
+ measure_role worker 3221225472
+fi
 d exec "$tag-worker" mkdir -p /work/backend/frontend /work/backend/node_modules /work/backend/frontend/node_modules /work/runtime
 git -C "$backend" archive HEAD | d exec -i "$tag-worker" tar --no-same-owner -xf - -C /work/backend
 git -C "$frontend" archive HEAD | d exec -i "$tag-worker" tar --no-same-owner -xf - -C /work/backend/frontend
@@ -172,8 +200,16 @@ d exec -i "$tag-worker" sh -ec 'cat > /work/runtime/node' < "$STUDIO_WORKER_NODE
 d exec -i "$tag-worker" sh -ec 'cat > /work/runtime/mongod' < "$STUDIO_WORKER_MONGOD"
 d exec "$tag-worker" chmod +x /work/runtime/node /work/runtime/mongod
 sha256sum "$STUDIO_WORKER_NODE" "$STUDIO_WORKER_MONGOD" /usr/lib/chromium/chromium /usr/bin/python3
-d exec "$tag-worker" bash /work/backend/scripts/studio-release/external-counted/worker.sh
+d exec --env "STUDIO_QUALIFY_PROFILE=$profile" "$tag-worker" \
+  bash /work/backend/scripts/studio-release/external-counted/worker.sh
 d exec "$tag-worker" cat /work/counted-evidence.json > "$result/routed-counted-evidence.json"
+if [[ $profile == compact ]]; then
+ measure_role worker 3221225472
+ measure_role broker 134217728
+ measure_role provider 134217728
+ if [[ $witness_scope == local-namespace-only ]]; then measure_role witness 134217728; fi
+ printf 'GREEN COMPACT_RUNNER_KERNEL_LIMITS_AND_CREATOR_JOURNEY\n'
+fi
 d rm -f "$tag-worker" >/dev/null
 if [[ $witness_scope == local-namespace-only ]]; then
  d restart "$tag-witness" >/dev/null
@@ -191,7 +227,7 @@ d run --rm "${hard[@]}" --entrypoint /bin/sh --mount "$(mount_role ledger)" "$ta
   cmp /runner/ledger/before-dispatch /runner/ledger/journey.sqlite
   echo "LEDGER_ONLY_SAME_INODE_RESTORE"
 '
-d run -d "${hard[@]}" --name "$tag-broker" "${common[@]}" --mount "$witness_mount" \
+d run -d "${hard[@]}" "${small_role[@]}" --name "$tag-broker" "${common[@]}" --mount "$witness_mount" \
   --mount "$(mount_role ipc)" --mount "$(mount_role provider ,readonly)" --mount "$(mount_role trace ,readonly)" \
   --mount "$(mount_role trust ,readonly)" --mount "$(mount_role ledger)" --mount "$(mount_role authority)" \
   "$tag" broker >/dev/null

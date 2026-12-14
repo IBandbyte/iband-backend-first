@@ -49,4 +49,8 @@ for(let attempt=0;attempt<75;attempt++){
 }
 throw Error('Isolated MongoDB replica set unavailable');
 JS
-node scripts/verify-studio-physical-browser.mjs
+if [[ ${STUDIO_QUALIFY_PROFILE:-standard} == observe ]]; then
+  python3 -B scripts/studio-release/external-counted/observe-worker.py
+else
+  node scripts/verify-studio-physical-browser.mjs
+fi
