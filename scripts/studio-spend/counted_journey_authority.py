@@ -38,7 +38,7 @@ def _wire(value):
 
 
 def _digest(wire):
-    return sha256(wire.encode("ascii")).hexdigest()
+    return sha256(wire.encode("utf-8")).hexdigest()
 
 
 def _state(db):
@@ -90,6 +90,8 @@ def _reserve(plans, ceiling):
 class CountedJourneyLedger:
     """One turn, no renewal or recovery of uncertain attempts, and no live mode."""
 
+    _application = False
+
     def __init__(self, path, witness, anchor):
         self.path = private_path(path)
         self.witness = private_path(witness)
@@ -110,15 +112,17 @@ class CountedJourneyLedger:
         binding = secrets.token_hex(32)
         with transaction(path) as db:
             db.execute("""CREATE TABLE journey (
-                binding TEXT, reserve INTEGER, ceiling INTEGER, post_attempts INTEGER, creator_turns INTEGER)""")
-            db.execute("INSERT INTO journey VALUES (?,?,?,?,?)",
-                       (binding, total, ceiling, len(rows) * 2, CREATOR_TURNS))
+                binding TEXT, reserve INTEGER, ceiling INTEGER, post_attempts INTEGER, creator_turns INTEGER,
+                application INTEGER NOT NULL)""")
+            db.execute("INSERT INTO journey VALUES (?,?,?,?,?,?)",
+                       (binding, total, ceiling, len(rows) * 2, CREATOR_TURNS, cls._application))
             db.execute("""CREATE TABLE stages (
                 position INTEGER PRIMARY KEY, stage TEXT UNIQUE NOT NULL, template TEXT NOT NULL,
                 max_input INTEGER, max_output INTEGER, count_reserve INTEGER, generation_reserve INTEGER,
                 phase TEXT, count_wire TEXT, generation_wire TEXT, counted_input INTEGER,
                 count_charge INTEGER, generation_charge INTEGER,
-                input_seen INTEGER, output_seen INTEGER, reasoning_seen INTEGER, result TEXT)""")
+                input_seen INTEGER, output_seen INTEGER, reasoning_seen INTEGER, result TEXT,
+                application_operation TEXT UNIQUE, application_execution TEXT)""")
             db.executemany("""INSERT INTO stages
                 (position,stage,template,max_input,max_output,count_reserve,generation_reserve,phase)
                 VALUES (?,?,?,?,?,?,?,'unsealed')""", [(i, *row) for i, row in enumerate(rows)])
@@ -131,8 +135,8 @@ class CountedJourneyLedger:
         require_identity(self.path, self._ledger_id)
         with transaction(self.path) as db:
             require_identity(self.path, self._ledger_id)
-            expected = db.execute("SELECT binding FROM journey").fetchall()
-            if expected != [(self.anchor.binding,)]:
+            expected = db.execute("SELECT binding, application FROM journey").fetchall()
+            if expected != [(self.anchor.binding, self._application)]:
                 raise Denied("untrusted counted journey identity")
             with witness_mutation(self.witness, self._witness_id, self.anchor.binding, lambda: _state(db)):
                 yield db
@@ -159,6 +163,8 @@ class CountedJourneyLedger:
         with self._transaction() as db:
             stage, phase, template, counting, generation, *_ = self._next(db)
             if phase == "unsealed":
+                if self._application:
+                    raise Denied("exact application wire not sealed")
                 body = json.loads(template)
                 dependencies = DEPENDENCIES[stage]
                 if dependencies:
@@ -188,7 +194,7 @@ class CountedJourneyLedger:
                 kind, approved, reserved = "generation", generation, gen_reserve
             else:
                 raise Denied("stage not sealed or prior POST outcome held")
-            if operation != self._operation(stage, kind) or wire != approved.encode("ascii"):
+            if operation != self._operation(stage, kind) or wire != approved.encode("utf-8"):
                 raise Denied("POST differs from immutable reviewed operation or exact wire")
             db.execute("UPDATE stages SET phase=? WHERE stage=?", (kind + "_pending", stage))
             return reserved, kind

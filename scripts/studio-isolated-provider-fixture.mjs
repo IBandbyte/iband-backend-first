@@ -1,7 +1,51 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {guardFixtureProvider} from './studio-spend/fixture-admission.mjs';
-export async function startIsolatedProvider({observeInput,understandCreatorMessage,ledger,reviewExactEnvelope}={}){
+export function fixtureStructuredResult(requestBody,{input,understandCreatorMessage}={}){
+  const schema=requestBody?.text?.format?.schema;
+  const schemaName=requestBody?.text?.format?.name||"";
+  if(schemaName==="movie_journey_intelligence"){
+   const semantic={
+    understoodContext:understandCreatorMessage?.(input?.creatorMessage) ?? [{key:"creator.intent",value:"isolated positive creator turn",evidence:"isolated positive creator turn",confidenceSource:"creator-explicit"}],
+    provisionalContext:[],unresolvedContext:[],clarificationNeeded:[],readyToAdvance:true,
+    recommendedStageId:null,recommendedTaskId:null,nextAction:null,resumeNote:null
+   };
+   return semantic;
+  }
+  if(["movie_mentor_story_contribution","movie_mentor_character_contribution","movie_mentor_continuity_contribution"].includes(schemaName)){
+   const requiredAgent=schema?.properties?.agentId?.enum?.[0];
+   const fixture={
+    agentId:requiredAgent,
+    confidence:0.9,
+    provenance:{source:"isolated-local-provider",model:"gpt-isolated",contractVersion:"1"},
+   };
+   for(const field of schema?.required||[]){
+    if(field in fixture)continue;
+    const property=schema?.properties?.[field];
+    if(property?.type==="array")fixture[field]=[];
+    else if(property?.type==="boolean")fixture[field]=false;
+    else if(property?.type==="number")fixture[field]=0.9;
+    else if(property?.type==="string")fixture[field]=property?.enum?.[0]||"isolated";
+    else if(property?.type==="object")fixture[field]={};
+    else fixture[field]=null;
+   }
+   return fixture;
+  }
+  if(schemaName==="movie_mentor_synthesis"){
+   const synthesis={
+    text:"I understand your isolated creator request. What would you like to develop next?",
+    usedContributionAgentIds:["story","character","continuity"],
+    deferredContributionAgentIds:[],
+    continuationObedienceClaims:[],
+    conflictsHandled:[],
+    confidence:0.9,
+    provenance:{source:"isolated-local-provider",model:"gpt-isolated",contractVersion:"1"}
+   };
+   return synthesis;
+  }
+  return null;
+}
+export async function startIsolatedProvider({observeInput,understandCreatorMessage,observeEnvelope,ledger,reviewExactEnvelope}={}){
    process.env.IBAND_AI_PROVIDER='openai';
    process.env.IBAND_AI_MODEL='gpt-isolated';
    process.env.IBAND_AI_API_KEY='isolated-only';
@@ -28,6 +72,7 @@ export async function startIsolatedProvider({observeInput,understandCreatorMessa
   }
   providerRequests.at(-1).schemaName=requestBody?.text?.format?.name||null;
   observeInput?.(providerRequests.at(-1).schemaName,input);
+  observeEnvelope?.(providerRequests.at(-1),requestBody);
 
   if(providerHold&&(!providerHold.schemaName||providerHold.schemaName===requestBody?.text?.format?.name)){
    const hold=providerHold;providerHold=null;
@@ -42,51 +87,13 @@ export async function startIsolatedProvider({observeInput,understandCreatorMessa
    propertyContracts:Object.fromEntries(Object.entries(schema?.properties||{}).map(([key,value])=>[key,{type:value?.type||null,required:value?.required||[],properties:Object.keys(value?.properties||{}),itemsType:value?.items?.type||null,itemRequired:value?.items?.required||[],itemProperties:Object.fromEntries(Object.entries(value?.items?.properties||{}).map(([k,v])=>[k,{type:v?.type||null,enum:v?.enum||null}])),nextActionRequired:value?.properties?.required||[],nextActionProperties:Object.fromEntries(Object.entries(value?.properties||{}).map(([k,v])=>[k,{type:v?.type||null,enum:v?.enum||null}])),enum:value?.enum||null}])),
    model:requestBody?.model||null
   }));
-  if(requestBody?.text?.format?.name==="movie_journey_intelligence"){
-   const semantic={
-    understoodContext:understandCreatorMessage?.(input?.creatorMessage) ?? [{key:"creator.intent",value:"isolated positive creator turn",evidence:"isolated positive creator turn",confidenceSource:"creator-explicit"}],
-    provisionalContext:[],unresolvedContext:[],clarificationNeeded:[],readyToAdvance:true,
-    recommendedStageId:null,recommendedTaskId:null,nextAction:null,resumeNote:null
-   };
+  const structured=fixtureStructuredResult(requestBody,{input,understandCreatorMessage});
+  if(structured){
+   const name=requestBody.text.format.name;
+   const id=name==='movie_journey_intelligence'?'isolated-semantic-response-1':
+    name==='movie_mentor_synthesis'?'isolated-synthesis-response-1':'isolated-'+name+'-'+providerRequests.length;
    res.writeHead(200,{"content-type":"application/json"});
-   res.end(JSON.stringify({id:"isolated-semantic-response-1",model:"gpt-isolated",output:[{type:"message",content:[{type:"output_text",text:JSON.stringify(semantic)}]}]}));
-   return;
-  }
-  const schemaName=requestBody?.text?.format?.name||"";
-  if(["movie_mentor_story_contribution","movie_mentor_character_contribution","movie_mentor_continuity_contribution"].includes(schemaName)){
-   const requiredAgent=schema?.properties?.agentId?.enum?.[0];
-   const fixture={
-    agentId:requiredAgent,
-    confidence:0.9,
-    provenance:{source:"isolated-local-provider",model:"gpt-isolated",contractVersion:"1"},
-   };
-   for(const field of schema?.required||[]){
-    if(field in fixture)continue;
-    const property=schema?.properties?.[field];
-    if(property?.type==="array")fixture[field]=[];
-    else if(property?.type==="boolean")fixture[field]=false;
-    else if(property?.type==="number")fixture[field]=0.9;
-    else if(property?.type==="string")fixture[field]=property?.enum?.[0]||"isolated";
-    else if(property?.type==="object")fixture[field]={};
-    else fixture[field]=null;
-   }
-   const responseId="isolated-"+schemaName+"-"+providerRequests.length;
-   res.writeHead(200,{"content-type":"application/json"});
-   res.end(JSON.stringify({id:responseId,model:"gpt-isolated",output:[{type:"message",content:[{type:"output_text",text:JSON.stringify(fixture)}]}]}));
-   return;
-  }
-  if(schemaName==="movie_mentor_synthesis"){
-   const synthesis={
-    text:"I understand your isolated creator request. What would you like to develop next?",
-    usedContributionAgentIds:["story","character","continuity"],
-    deferredContributionAgentIds:[],
-    continuationObedienceClaims:[],
-    conflictsHandled:[],
-    confidence:0.9,
-    provenance:{source:"isolated-local-provider",model:"gpt-isolated",contractVersion:"1"}
-   };
-   res.writeHead(200,{"content-type":"application/json"});
-   res.end(JSON.stringify({id:"isolated-synthesis-response-1",model:"gpt-isolated",output:[{type:"message",content:[{type:"output_text",text:JSON.stringify(synthesis)}]}]}));
+   res.end(JSON.stringify({id,model:'gpt-isolated',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(structured)}]}]}));
    return;
   }
   res.writeHead(503,{"content-type":"application/json"});

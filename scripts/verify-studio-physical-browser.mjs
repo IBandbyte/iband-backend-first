@@ -1,3 +1,4 @@
+import {verifyCountedApplication} from './verify-studio-counted-application.mjs';
 import {createCreativeAssetAcceptanceMediaRoot,prepareCreativeAssetBrowserCollections,verifyCreativeAssetsInBrowser} from './verify-studio-creative-assets-browser.mjs';
 import {saveStudioAcceptanceCreativeWork,assertStudioAcceptanceCreativeWork} from './verify-studio-creative-work-witness.mjs';
 import {chmod,mkdir,mkdtemp,readdir,rm,symlink} from 'node:fs/promises';
@@ -84,10 +85,16 @@ try{
  });
  await new Promise(r=>clerkFixture.listen(0,'127.0.0.1',r));
  const synthesisInputs=[];
+ const captured=[];
+ const capturePath=process.env.STUDIO_ENVELOPE_CAPTURE;
+ const countedPath=process.env.STUDIO_COUNTED_APPLICATION_LOG;
+ assert.ok(!countedPath||gated&&!assets,'Counted rehearsal requires the gated browser journey');
+ assert.ok(!capturePath||gated,'Envelope capture requires controlled transport');
  const decisionText="Let's set the climax at dawn.";
  const ledger=gated?(await mkdtemp(tmpdir()+'/studio-spend-'))+'/admissions.sqlite':undefined;
  if(gated)initializeFixtureLedger(ledger);
  provider=await startIsolatedProvider({ledger,reviewExactEnvelope:gated,
+  observeEnvelope:capturePath||countedPath?(request,body)=>captured.push({key:request.idempotencyKey,body}):undefined,
   observeInput:(schema,input)=>{
    if(schema==='movie_mentor_synthesis')synthesisInputs.push(input);
   },
@@ -271,7 +278,8 @@ export function ClerkProvider({children,publishableKey}){
  await page.getByRole('button',{name:'Use saved brief in conversation'}).click();
  assert.equal(await page.getByRole('textbox',{name:'Creator message',exact:true}).inputValue(),briefText);
  assert.equal(provider.providerRequests.length,0);
- await page.getByRole('textbox',{name:'Creator message',exact:true}).fill('Film A opening scene');
+ const opening=countedPath?'Film A opening scene. Mara finds an unsigned letter. '+('Lighthouse weather and rail timetables. '.repeat(32))+'End of retained background.':'Film A opening scene';
+ await page.getByRole('textbox',{name:'Creator message',exact:true}).fill(opening);
  await page.getByRole('button',{name:'Send to Movie Mentor'}).click();
  await conversation.getByText('Film A opening scene',{exact:false}).waitFor();
  await page.getByRole('button',{name:'Request editing'}).waitFor();
@@ -306,6 +314,13 @@ export function ClerkProvider({children,publishableKey}){
   }
   console.log('EVIDENCE structured financial reservations '+JSON.stringify(reviews));
   console.log('GREEN STUDIO_EXACT_STRUCTURED_LOOPBACK_JOURNEY_RESERVED_WITHIN_DOLLAR');
+  if(capturePath)await writeFile(capturePath,JSON.stringify(captured,null,2),{mode:0o600,flag:'wx'});
+  if(countedPath){
+   await stopChild(server);server=undefined;
+   await verifyCountedApplication({page,browser,url,base,db,projectId:filmA,prior:original,
+    entitlements,captured,launch:overrides=>launchServer(overrides,backendPort),stop:stopChild,
+    token,foreignToken:foreignBrowserToken,outputFile:countedPath});
+  }
 
   process.exitCode=0;
  }else{

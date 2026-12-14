@@ -1,3 +1,4 @@
+import {usesCountedFixture} from '../MovieMentorAcceptanceProviderTransport.js';
 import {readPublishedStudioFilm, verifyStudioPublication} from './StudioFilmDevelopment.mjs';
 import {createHash} from 'node:crypto';
 import {hasDurableUnclaimedAbort} from '../MovieMentorInferenceSettlementMongoStore.js';
@@ -48,11 +49,14 @@ export async function createStudioCanonicalPublication({client,db,gate,projects,
    const {scenes,development={}}=project.state;
    const film=vault.state.content.projects?.find(item=>item.id===projectId&&item.ownerId===subject);
    if(!film)return deny();
+   const complete=usesCountedFixture();
+   const text=(value,limit)=>complete?value:value.slice(0,limit);
+   const last=(items,limit)=>complete?items:items.slice(-limit);
    const savedFilm={projectId,revision:project.revision,title:film.title??null,brief:film.brief?.prompt??null,
-    scenes:scenes.map(scene=>({id:scene.id,text:scene.text.slice(0,400)})),scriptExcerpt:(development.script??'').slice(0,12000),
-    stage:development.stage??'Story',approvals:(development.approvals??[]).filter(item=>!item.withdrawn)
-     .slice(-25).map(item=>({id:item.id,text:item.text.slice(0,400)})),
-    recentConversation:(project.state.conversationMessages??[]).slice(-6).map(({role,text})=>({role,text:text.slice(0,1000)}))};
+    scenes:scenes.map(scene=>({id:scene.id,text:text(scene.text,400)})),scriptExcerpt:text(development.script??'',12000),
+    stage:development.stage??'Story',approvals:last((development.approvals??[]).filter(item=>!item.withdrawn),25)
+     .map(item=>({id:item.id,text:text(item.text,400)})),
+    recentConversation:last(project.state.conversationMessages??[],6).map(message=>({role:message.role,text:text(message.text,1000)}))};
    const identity={ownerId:subject,projectId,creatorTurnId};
    const binding={...identity,selectionVaultId,operationId,expectedRevision,fence,requestDigest:digest,creatorText:creatorMessage.text};
    const prior=await bindings.findOne(identity,{session});
