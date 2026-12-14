@@ -4,6 +4,7 @@ from dataclasses import replace
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 import secrets
+import socket
 import sqlite3
 import ssl
 import subprocess
@@ -44,8 +45,9 @@ class RoutedFixtureTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         self.key, self.ca, self.wrong = (root / name for name in ("key.pem", "ca.pem", "wrong.pem"))
+        self.wrong_key = root / "other-key.pem"
         for cert, key, name in ((self.ca, self.key, "studio-provider.test"),
-                                (self.wrong, root / "other-key.pem", "other.test")):
+                                (self.wrong, self.wrong_key, "other.test")):
             subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-noenc",
                             "-subj", f"/CN={name}", "-addext", f"subjectAltName=DNS:{name}",
                             "-days", "1", "-keyout", key, "-out", cert],
@@ -112,6 +114,20 @@ class RoutedFixtureTest(unittest.TestCase):
         self.assertEqual(self.mock.calls, [])
         self.assert_held()
         print("GREEN STUDIO_SYNTHETIC_TLS_DESTINATION_AND_CA_FAIL_CLOSED")
+
+    def test_trusted_ca_does_not_authorize_different_tls_name(self):
+        self.mock.socket.context.load_cert_chain(self.wrong, self.wrong_key)
+        context = ssl.create_default_context(cafile=self.wrong)
+        # The certificate is trusted when used with its own name. The
+        # broker must still reject it at the same pinned IP and port.
+        with socket.create_connection(("127.0.0.1", self.mock.server_port)) as raw:
+            with context.wrap_socket(raw, server_hostname="other.test"):
+                pass
+        with self.assertRaises(OutcomeUncertain):
+            self.broker(ca=self.wrong).submit(self.request(0))
+        self.assertEqual(self.mock.calls, [])
+        self.assert_held()
+        print("GREEN STUDIO_SYNTHETIC_TLS_HOSTNAME_MISMATCH_DENIED")
 
     def test_redirect_is_never_followed(self):
         self.mock.redirect = True

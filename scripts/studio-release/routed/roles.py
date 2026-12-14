@@ -50,8 +50,8 @@ def initialize():
     EXPECTED.chmod(0o444)
     PRIVATE.chmod(0o700)
     os.chown(PRIVATE, 10001, 10001)
-    os.chown(IPC.parent, 10001, 10001)
     IPC.parent.chmod(0o755)
+    os.chown(IPC.parent, 10001, 10001)
 
 
 class Fixture(BaseHTTPRequestHandler):
