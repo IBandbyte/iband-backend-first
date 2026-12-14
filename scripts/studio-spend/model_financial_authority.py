@@ -42,7 +42,7 @@ def _no_constant(_value):
     raise Denied("non-JSON number")
 
 
-def _review_wire(wire):
+def _review_wire(wire, *, allow_messages=False):
     if type(wire) is not bytes or not 1 <= len(wire) <= 256_000:
         raise Denied("wire outside review limits")
     try:
@@ -54,8 +54,19 @@ def _review_wire(wire):
     if (body["model"] != MODEL or body["service_tier"] != STANDARD_TIER
             or body["store"] is not False or body["truncation"] != "disabled"):
         raise Denied("unapproved model or processing mode")
-    if not all(isinstance(body[field], str) and body[field] for field in ("input", "instructions")):
-        raise Denied("full text input and instructions required")
+    if not isinstance(body["instructions"], str) or not body["instructions"]:
+        raise Denied("full instructions required")
+    content = body["input"]
+    if allow_messages and isinstance(content, list):
+        if not content or any(
+            not isinstance(message, dict) or message.keys() != {"role", "content"}
+            or message["role"] not in ("user", "assistant", "system", "developer")
+            or not isinstance(message["content"], str) or not message["content"]
+            for message in content
+        ):
+            raise Denied("complete text messages required")
+    elif not isinstance(content, str) or not content:
+        raise Denied("full text input required")
     if type(body["max_output_tokens"]) is not int or body["max_output_tokens"] < 1:
         raise Denied("explicit output limit required")
     text = body["text"]

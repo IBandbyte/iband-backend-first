@@ -4,47 +4,27 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 import os
-from pathlib import Path
 import re
 import secrets
-import stat
 
+from ledger_replay_guard import (
+    create_witness, identity as _identity, private_file as _private_file,
+    private_path as _private_path, state_digest, witness_mutation,
+)
 from model_financial_authority import ModelFinancialLedger, ModelSyntheticBroker
 from provider_gate import Denied
 
 LIVE_DESTINATION = ("https", "api.openai.com", 443, "POST", "/v1/responses")
 
 
-def _private_path(path):
-    path = Path(path).absolute()
-    try:
-        directory = path.parent.stat()
-        if (path.parent.resolve(strict=True) != path.parent or not stat.S_ISDIR(directory.st_mode)
-                or directory.st_uid != os.geteuid() or stat.S_IMODE(directory.st_mode) != 0o700):
-            raise Denied("private broker directory required")
-    except OSError:
-        raise Denied("private broker directory unavailable") from None
-    return path
-
-
-def _private_file(path, info):
-    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-            or stat.S_IMODE(info.st_mode) not in (0o400, 0o600) or info.st_nlink != 1):
-        raise Denied(f"private broker {path} required")
-    return info.st_dev, info.st_ino
-
-
-def _identity(path):
-    try:
-        return _private_file("ledger file", path.lstat())
-    except OSError:
-        raise Denied("private broker ledger unavailable") from None
-
-
 def _plan_digest(db):
     immutable = db.execute("""SELECT position,operation,digest,reserve,stage,
         max_input,max_output,rate_in,rate_out FROM attempts ORDER BY position""").fetchall()
     return sha256(json.dumps(immutable, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _state_digest(db):
+    return state_digest(db, "SELECT * FROM isolation", "SELECT * FROM attempts ORDER BY position")
 
 
 @dataclass(frozen=True)
@@ -54,6 +34,8 @@ class LedgerAnchor:
     plan_sha256: str
     device: int
     inode: int
+    witness_device: int
+    witness_inode: int
 
 
 class _IsolatedLedgerFormat(ModelFinancialLedger):
@@ -67,6 +49,7 @@ class AnchoredModelLedger(_IsolatedLedgerFormat):
             raise Denied("trusted broker ledger anchor required")
         super().__init__(_private_path(path))
         self._anchor = anchor
+        self._witness = _private_path(self.path.with_suffix(self.path.suffix + '.witness'))
 
     @classmethod
     def create(cls, path, attempts):
@@ -79,8 +62,11 @@ class AnchoredModelLedger(_IsolatedLedgerFormat):
             if db.execute("SELECT 1 FROM attempts WHERE phase!='ready'").fetchone():
                 raise Denied("ledger already used before anchor")
             db.execute("CREATE TABLE isolation (id TEXT NOT NULL, plan_sha256 TEXT NOT NULL)")
-            anchor = LedgerAnchor(secrets.token_hex(32), _plan_digest(db), device, inode)
-            db.execute("INSERT INTO isolation VALUES (?,?)", (anchor.id, anchor.plan_sha256))
+            binding, plan = secrets.token_hex(32), _plan_digest(db)
+            db.execute("INSERT INTO isolation VALUES (?,?)", (binding, plan))
+            witness_path = _private_path(path.with_suffix(path.suffix + ".witness"))
+            witness = create_witness(witness_path, binding, _state_digest(db))
+            anchor = LedgerAnchor(binding, plan, device, inode, *witness)
             if _identity(path) != (device, inode):
                 raise Denied("ledger file identity changed during anchor creation")
         return reserve, anchor
@@ -102,9 +88,11 @@ class AnchoredModelLedger(_IsolatedLedgerFormat):
                 raise Denied("ledger plan or anchor changed")
             if _identity(self.path) != expected:
                 raise Denied("ledger file identity changed")
-            yield db
-            if _identity(self.path) != expected:
-                raise Denied("ledger file identity changed")
+            witness = (self._anchor.witness_device, self._anchor.witness_inode)
+            with witness_mutation(self._witness, witness, self._anchor.id, lambda: _state_digest(db)):
+                yield db
+                if _identity(self.path) != expected:
+                    raise Denied("ledger file identity changed")
 
     def verify_identity(self):
         with self._transaction():
