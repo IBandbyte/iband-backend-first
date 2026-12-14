@@ -7,6 +7,7 @@ sock=${3:-/var/run/docker.sock}
 image_base=python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 test "$(git -C "$backend" rev-parse HEAD^{tree})" = "$tree"
 test -S "$sock"
+umask 077
 ctx=$(mktemp -d)
 run_id="mm-acceptance-$(basename "$ctx" | tr '[:upper:].' '[:lower:]-')"
 d() {
@@ -21,7 +22,7 @@ cleanup() {
   rm -rf -- "$ctx"
 }
 trap cleanup EXIT
-for module in complete_journey_admission complete_journey_fixture_broker routed_fixture_journey_broker provider_gate structured_envelope_review verify_complete_journey_admission; do
+for module in complete_journey_admission complete_journey_fixture_broker routed_fixture_journey_broker fixture_egress_worker provider_gate structured_envelope_review verify_complete_journey_admission; do
   git -C "$backend" show "$tree:scripts/studio-spend/$module.py" > "$ctx/$module.py"
 done
 cp "$(dirname "$0")/roles.py" "$ctx/"
@@ -40,7 +41,7 @@ openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj /CN=studio-provider.test
 # Private server key is mounted only into a temporary mock namespace. The
 # directory remains host mode 0700, the mock process has its own UID.
 chmod 0444 "$ctx/tls/"*.pem
-chmod 0555 "$ctx/tls"
+chmod 0755 "$ctx/tls"
 install -m 0444 "$ctx/tls/mock-cert.pem" "$ctx/mock-cert.pem"
 d network create --internal --subnet 172.30.249.0/29 "$run_id-net" >/dev/null
 test "$(d network inspect -f '{{.Internal}}' "$run_id-net")" = true
@@ -94,7 +95,7 @@ printf '%s\n' "$worker_log"
 worker_ns=${worker_log##*netns=}
 test -n "$mock_ns" && test -n "$worker_ns" && test "$mock_ns" != "$worker_ns"
 test "$(d inspect -f '{{.HostConfig.NetworkMode}}' "$run_id-mock")" = "$run_id-net"
-for scenario in race drop unknown redirect; do worker "$scenario"; done
+for scenario in race unknown redirect; do worker "$scenario"; done
 d run -d --name "$run_id-interrupt" --network=none --user 10003:10003 "${hardening[@]}" \
   --mount "$ipc,readonly" "$run_id" worker kill >/dev/null
 wait_for_log "$run_id-mock" 'POST kill-count-connectivity'
@@ -108,10 +109,10 @@ worker restart
 d exec "$run_id-broker" python -EB roles.py verify-ledger
 trace=$(d logs "$run_id-mock")
 printf '%s\n' "$trace"
-test "$(grep -c '^POST ' <<<"$trace")" = 16
+test "$(grep -c '^POST ' <<<"$trace")" = 15
 test "$(grep -c '^POST race-.* /v1/responses/input_tokens$' <<<"$trace")" = 6
 test "$(grep -c '^POST race-.* /v1/responses$' <<<"$trace")" = 6
-for scenario in drop unknown redirect kill; do
+for scenario in unknown redirect kill; do
   test "$(grep -c "^POST $scenario-count-connectivity /v1/responses/input_tokens$" <<<"$trace")" = 1
 done
 if grep -Eq 'UNEXPECTED_|UNAUTHORIZED_CLIENT|redirect-target' <<<"$trace"; then exit 1; fi

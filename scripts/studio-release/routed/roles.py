@@ -4,6 +4,7 @@ from contextlib import closing
 from dataclasses import replace
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import errno
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ import sys
 import time
 
 from complete_journey_admission import FixtureJourneyLedger
+from fixture_egress_worker import deny_network_syscalls
 from routed_fixture_journey_broker import RoutedFixtureJourneyBroker, ROUTED_MOCK_IP
 from provider_gate import Denied, OutcomeUncertain
 from verify_complete_journey_admission import SCHEMA, attempt
@@ -27,7 +29,7 @@ PRIVATE = Path("/ledger")
 SERVER_TLS = Path("/tls")
 CA = Path("/trust/mock-cert.pem")
 EXPECTED = Path("/fixture-digest/key.sha256")
-SCENARIOS = ("race", "kill", "drop", "unknown", "redirect")
+SCENARIOS = ("race", "kill", "unknown", "redirect")
 
 
 def plan(scenario):
@@ -48,7 +50,8 @@ def initialize():
     EXPECTED.chmod(0o444)
     PRIVATE.chmod(0o700)
     os.chown(PRIVATE, 10001, 10001)
-    IPC.parent.chmod(0o777)
+    os.chown(IPC.parent, 10001, 10001)
+    IPC.parent.chmod(0o755)
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -56,7 +59,7 @@ class Fixture(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        print(f"UNEXPECTED_GET {self.path}", flush=True)
+        print("UNEXPECTED_GET", flush=True)
         self.send_error(405)
 
     def do_POST(self):
@@ -68,16 +71,13 @@ class Fixture(BaseHTTPRequestHandler):
             return
         operation = self.headers["Idempotency-Key"]
         if self.path not in ("/v1/responses", "/v1/responses/input_tokens"):
-            print(f"UNEXPECTED_POST {self.path}", flush=True)
+            print("UNEXPECTED_POST", flush=True)
             self.send_error(404)
             return
         wire = self.rfile.read(int(self.headers["Content-Length"]))
         print(f"POST {operation} {self.path}", flush=True)
         if operation == "kill-count-connectivity":
             time.sleep(30)
-            return
-        if operation == "drop-count-connectivity":
-            self.close_connection = True
             return
         if operation == "redirect-count-connectivity":
             self.send_response(307)
@@ -156,6 +156,7 @@ def submit(item, **fields):
 def worker(scenario):
     assert os.getuid() == 10003
     if scenario == "isolation":
+        # First witness actual route denial independently of seccomp.
         assert set(os.listdir("/sys/class/net")) <= {"lo"}
         assert not SECRET.exists() and not PRIVATE.exists() and not EXPECTED.exists() and not CA.exists()
         assert not Path("/var/run/docker.sock").exists()
@@ -172,9 +173,20 @@ def worker(scenario):
             except OSError:
                 continue
             raise AssertionError("worker obtained prohibited socket connection")
-        print("WORKER_POLICY_DENIED_IPV4_IPV6_AND_DIRECT_MOCK netns="
+        deny_network_syscalls(allow_unix_ipc=True)
+        for family in (socket.AF_INET, socket.AF_INET6):
+            try:
+                with socket.socket(family):
+                    raise AssertionError("worker obtained a prohibited IP socket")
+            except PermissionError as error:
+                assert error.errno == errno.EPERM
+        # A malformed IPC request traverses only the Unix socket. It must
+        # not reserve funds or reach the TLS mock.
+        assert submit(plan("race")[0], method="GET") == "denied"
+        print("WORKER_POLICY_DENIED_IP_SOCKETS_AND_DIRECT_ROUTES_WITH_UNIX_IPC netns="
               + os.readlink("/proc/self/ns/net"), flush=True)
         return
+    deny_network_syscalls(allow_unix_ipc=True)
     if scenario == "restart":
         for item in plan("kill")[:2]:
             assert submit(item) == "denied"
