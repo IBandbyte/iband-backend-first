@@ -1,8 +1,9 @@
 """Whole-journey budget ledger. Fixture proofs only. No provider transport."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import sqlite3
 
@@ -105,9 +106,22 @@ def quote(attempt):
 class FixtureJourneyLedger:
     """One explicitly provisioned plan. No socket path or live mode exists."""
 
+    _application_id = 0
+    _quote = staticmethod(quote)
+    _rates = staticmethod(rates)
+
     def __init__(self, path):
         self.path = Path(path)
         self.uri = self.path.resolve().as_uri() + "?mode=rw"
+
+    @contextmanager
+    def _transaction(self):
+        with closing(sqlite3.connect(self.uri, uri=True)) as db, db:
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("PRAGMA application_id").fetchone() != (self._application_id,):
+                raise Denied("ledger belongs to a different authority")
+            yield db
 
     def provision(self, attempts, ceiling=MAX_COST, *, deferred=False):
         if type(ceiling) is not int or not 1 <= ceiling <= MAX_COST:
@@ -139,13 +153,17 @@ class FixtureJourneyLedger:
                     or attempts[i+1].bound != attempt.bound):
                 raise Denied("unbound or duplicate token count")
             counts.add(digest)
-        costs = [quote(attempt) for attempt in attempts]
+        costs = [self._quote(attempt) for attempt in attempts]
         if sum(costs) > ceiling:
             raise Denied("complete journey exceeds monetary ceiling")
-        with self.path.open("xb"):
-            pass
+        try:
+            os.close(os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except FileExistsError:
+            raise Denied("ledger already provisioned") from None
         with closing(sqlite3.connect(self.uri, uri=True)) as db, db:
             db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(f"PRAGMA application_id={self._application_id}")
             db.execute("""CREATE TABLE attempts (
                 position INTEGER PRIMARY KEY, operation TEXT UNIQUE NOT NULL,
                 digest TEXT NOT NULL, reserve INTEGER NOT NULL,
@@ -159,18 +177,16 @@ class FixtureJourneyLedger:
                 output = json.loads(a.wire)["max_output_tokens"]
                 db.execute("INSERT INTO attempts VALUES (?, ?, ?, ?, 'ready', NULL, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)",
                            (i, a.operation, "" if deferred else a.bound.wire_sha256, cost, a.stage, bound, output,
-                            *rates(a.bound.model, bound + output), fixed_fields_digest(a.wire) if deferred else None))
+                            *self._rates(a.bound.model, bound + output), fixed_fields_digest(a.wire) if deferred else None))
         return sum(costs)
 
     def seal_fixture(self, inference):
         """Bind the next stage's actual bytes without changing its reserved limits."""
-        cost = quote(inference)
+        cost = self._quote(inference)
         if inference.stage == "count":
             raise Denied("seal requires a generation envelope")
         digest = inference.bound.wire_sha256
-        with closing(sqlite3.connect(self.uri, uri=True)) as db, db:
-            db.execute("PRAGMA synchronous=FULL")
-            db.execute("BEGIN IMMEDIATE")
+        with self._transaction() as db:
             rows = db.execute("""SELECT position,operation,digest,phase,stage,max_input,reserve,fixed_fields
                                  FROM attempts WHERE phase!='complete' ORDER BY position LIMIT 2""").fetchall()
             if rows and rows[0][4] != "count":
@@ -190,9 +206,7 @@ class FixtureJourneyLedger:
     def begin_dispatch(self, operation, wire):
         if type(wire) is not bytes or not 1 <= len(wire) <= 256_000:
             raise Denied("wire outside fixed fixture bounds")
-        with closing(sqlite3.connect(self.uri, uri=True)) as db, db:
-            db.execute("PRAGMA synchronous=FULL")
-            db.execute("BEGIN IMMEDIATE")
+        with self._transaction() as db:
             row = db.execute("""SELECT operation,digest,reserve,phase,stage FROM attempts
                                 WHERE phase!='complete' ORDER BY position LIMIT 1""").fetchone()
             if row is None or row[3] != "ready" or (operation,sha256(wire).hexdigest()) != row[:2]:
@@ -202,9 +216,7 @@ class FixtureJourneyLedger:
 
     def finish_fixture(self, operation, receipt):
         """Accept only the trusted fixture's reconciled receipt; unknown is held."""
-        with closing(sqlite3.connect(self.uri, uri=True)) as db, db:
-            db.execute("PRAGMA synchronous=FULL")
-            db.execute("BEGIN IMMEDIATE")
+        with self._transaction() as db:
             row = db.execute("""SELECT digest,reserve,stage,max_input,max_output,rate_in,rate_out
                                 FROM attempts WHERE operation=? AND phase='pending'""",
                              (operation,)).fetchone()
