@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from evidence_redaction import redact
@@ -23,6 +24,22 @@ class EvidenceRedaction(unittest.TestCase):
         self.assertEqual(redact("GREEN APPLICATION_STUDIO_GENUINE_FRESH_COMPLETE_CREATIVE_WORK"),
                          "GREEN APPLICATION_STUDIO_GENUINE_FRESH_COMPLETE_CREATIVE_WORK")
         print("GREEN STUDIO_EVIDENCE_REDACTS_CLERK_QUERY_HEADERS_COOKIES_AND_KEYS")
+
+
+    def test_encoded_values_and_quoted_credentials_preserve_evidence(self):
+        raw_url = "https://fixture.test/?access_token=prefix%26opaque-tail&x=7#status"
+        self.assertEqual(redact(raw_url), "https://fixture.test/?access_token=[REDACTED]&x=7#status")
+        self.assertEqual(redact("https://fixture.test/?api-key=opaque-key&x=7"),
+                         "https://fixture.test/?api-key=[REDACTED]&x=7")
+        event = json.dumps({"Authorization": 'Bearer fixture-prefix"opaque-tail', "status": 200})
+        self.assertEqual(json.loads(redact(event)), {"Authorization": "[REDACTED]", "status": 200})
+        self.assertEqual(redact('CLERK_SECRET_KEY="opaque-environment"'),
+                         'CLERK_SECRET_KEY="[REDACTED]"')
+        self.assertEqual(redact("broker credential nonpaid-fixture-" + "a"*64),
+                         "broker credential [REDACTED]")
+        for sample in (raw_url, event, 'CLERK_SECRET_KEY="opaque-environment"'):
+            self.assertEqual(redact(redact(sample)), redact(sample))
+        print("GREEN STUDIO_EVIDENCE_REDACTS_ENCODED_AND_QUOTED_CREDENTIALS")
 
 
 if __name__ == "__main__":
