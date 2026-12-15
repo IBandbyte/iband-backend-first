@@ -732,6 +732,23 @@ export function ClerkProvider({children,publishableKey}){
    await prep.getByText('No missing or conflicting structured requirements were detected.',{exact:true}).waitFor();
    await prep.locator('p').and(prep.getByText(before.project.state.scenes[0].text,{exact:true})).waitFor();
    assert.deepEqual(await checkpoint(),before);
+   if(process.env.STUDIO_GENERATION_QUOTE_PHYSICAL==='true'){
+    const quote=workbench.getByRole('region',{name:'Generation quote review'});
+    await quote.getByLabel('Billing region',{exact:true}).fill('synthetic-unqualified-region');
+    await quote.getByLabel('Service tier',{exact:true}).fill('synthetic-standard');
+    assert.equal(await quote.getByLabel('Model preference',{exact:true}).inputValue(),'balanced');
+    await quote.getByRole('button',{name:'Check model and quote',exact:true}).click();
+    await quote.getByText('No qualified model and current reviewed tariff match these requirements.',{exact:true}).waitFor();
+    assert.equal(await quote.getByRole('button',{name:'Confirm review of this exact quote'}).count(),0);
+    await quote.getByLabel('Model preference',{exact:true}).selectOption('manual');
+    await quote.getByLabel('Quote provider ID',{exact:true}).fill('synthetic-unregistered');
+    await quote.getByLabel('Quote exact model ID',{exact:true}).fill('synthetic-unregistered-model');
+    await quote.getByRole('button',{name:'Check model and quote',exact:true}).click();
+    await quote.getByText('No qualified model and current reviewed tariff match these requirements.',{exact:true}).waitFor();
+    assert.equal(await prep.getByLabel('Generation prompt',{exact:true}).inputValue(),'Preserve the unlit station sign.');
+    assert.deepEqual(await checkpoint(),before);
+    console.log('GREEN APPLICATION_GENERATION_QUOTE_EMPTY_PRODUCTION_REGISTRIES_AND_ZERO_FINANCIAL_MUTATION');
+   }
    const authHeaders={authorization:'Bearer '+token,'content-type':'application/json',origin};
    const planning=await (await fetch(base+'/studio/owned-films',{method:'POST',headers:authHeaders,body:'{}'})).json();
    const savedBrief=planning.films.find(item=>item.projectId===filmA).brief;

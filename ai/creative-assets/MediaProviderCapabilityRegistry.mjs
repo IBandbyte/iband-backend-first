@@ -16,7 +16,7 @@ export function mediaModelIdentity(value) {
   return { provider: value.provider, model: normalizeMovieMentorProviderModel(value.model, value) };
 }
 
-function provenance(evidence, environment) {
+export function mediaEvidenceProvenance(evidence, environment) {
   if (!evidence || typeof evidence.digest !== 'string' || !digest.test(evidence.digest) ||
       !timestamp(evidence.verifiedAt) || !timestamp(evidence.expiresAt) || evidence.verifiedAt >= evidence.expiresAt) {
     throw Error('MEDIA_CAPABILITY_PROVENANCE_INVALID');
@@ -29,7 +29,7 @@ function provenance(evidence, environment) {
   return { source: source.href, digest: evidence.digest, verifiedAt: evidence.verifiedAt, expiresAt: evidence.expiresAt };
 }
 
-function normalizeProfiles(profiles) {
+export function normalizeMediaProfiles(profiles) {
   if (!Array.isArray(profiles) || profiles.length === 0 || profiles.length > 50) throw Error('MEDIA_PROFILES_INVALID');
   return profiles.map(profile => {
     const { kind, width, height, durationMs, referenceKinds } = profile;
@@ -56,12 +56,12 @@ export function createMediaProviderCapabilityRegistry({ records = [], now = () =
     if (!['live', 'synthetic'].includes(environment)) throw Error('MEDIA_CAPABILITY_ENVIRONMENT_INVALID');
     const key = JSON.stringify(identity);
     if (entries.has(key)) throw Error('MEDIA_MODEL_DUPLICATE');
-    const documentation = provenance(record.documentation, environment);
-    const documentedProfiles = normalizeProfiles(record.documentation.profiles);
+    const documentation = mediaEvidenceProvenance(record.documentation, environment);
+    const documentedProfiles = normalizeMediaProfiles(record.documentation.profiles);
     let qualification = null;
     if (record.qualification) {
-      const proof = provenance(record.qualification, environment);
-      const profiles = normalizeProfiles(record.qualification.profiles);
+      const proof = mediaEvidenceProvenance(record.qualification, environment);
+      const profiles = normalizeMediaProfiles(record.qualification.profiles);
       const qualities = record.qualification.qualities;
       if (record.qualification.documentationDigest !== documentation.digest || proof.verifiedAt < documentation.verifiedAt ||
           !Array.isArray(qualities) || !qualities.every(item => creativityPriorities.includes(item)) ||
@@ -91,6 +91,7 @@ export function createMediaProviderCapabilityRegistry({ records = [], now = () =
     else status = 'documented';
     return { ...identity, environment, status, documentation: { ...documentation },
       qualification: qualification ? { ...qualification.proof, fresh: fresh(qualification.proof), profileMatches: qualified } : null,
+      qualifiedCriteria: status === 'qualified' ? [...qualification.qualities] : [],
       quality: requirements.qualityPriority ? (status === 'qualified' && qualification.qualities.includes(requirements.qualityPriority)
         ? 'criterion-qualified' : 'criterion-unverified') : 'priority-unspecified',
       generationAuthorized: false };

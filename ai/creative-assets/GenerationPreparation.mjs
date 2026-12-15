@@ -167,7 +167,8 @@ export function createGenerationPreparation({ readContext, regeneration, version
         .map(item => ({ id: item.decisionId, key: item.decisionKey, value: item.value })),
       findings, continuity: { status: continuity.status, matchedRequirements: continuity.constraints.map(item => item.category),
         unresolvedRequirements: continuity.unresolvedQuestions.map(item => item.key) },
-      technicalRequirements: { output: draft.output, complete: outputComplete && (!draft.reference || referenceVerified) },
+      technicalRequirements: { output: draft.output, complete: outputComplete && (!draft.reference || referenceVerified),
+        draftBytes: Buffer.byteLength(JSON.stringify(draft), 'utf8') },
       technicalFeasibility: 'provider-unverified', pricing: 'unverified', generationAuthorized: false,
     };
   }

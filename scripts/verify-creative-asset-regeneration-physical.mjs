@@ -3,13 +3,15 @@ import {execFileSync, spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {once} from 'node:events';
 import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {createRequire} from 'node:module';
 import net from 'node:net';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {join,resolve} from 'node:path';
 import express from 'express';
 import mongoose from 'mongoose';
 import {createMediaProviderCapabilityRegistry} from '../ai/creative-assets/MediaProviderCapabilityRegistry.mjs';
 import {mediaAttemptEvidenceDigest} from '../ai/creative-assets/GenerationFailureReview.mjs';
+import {createMediaTariffRegistry} from '../ai/creative-assets/MediaTariffRegistry.mjs';
 import {CREATIVE_ASSET_COLLECTIONS,prepareMovieMentorCreativeAssetIngress} from '../ai/creative-assets/MovieMentorCreativeAssetIngress.mjs';
 import {prepareCreativeAssetBrowserCollections} from './verify-studio-creative-assets-browser.mjs';
 
@@ -54,23 +56,52 @@ try{
  const db=client.db();
  await prepareCreativeAssetBrowserCollections(db);
  const diagnosis=process.env.STUDIO_GENERATION_DIAGNOSIS_PHYSICAL==='true';
+ const quotes=process.env.STUDIO_GENERATION_QUOTE_PHYSICAL==='true';
  const attempts=db.collection('synthetic_media_attempts');
  const provider='synthetic-media-provider';
  const model='synthetic-qualified-model';
  const profile={kind:'image',width:640,height:480,durationMs:null,referenceKinds:[null,'video']};
  const now=()=>new Date('2030-03-01T00:00:00.000Z');
+ let quoteTime=now().getTime();
  const documentation={source:'fixture://reviewed-documentation/v1',digest:'a'.repeat(64),
   verifiedAt:'2030-01-01T00:00:00.000Z',expiresAt:'2031-01-01T00:00:00.000Z',profiles:[profile]};
  const qualification={...documentation,source:'fixture://local-physical-evidence/v1',digest:'b'.repeat(64),
   documentationDigest:documentation.digest,qualities:['reference-fidelity']};
  const entry={provider,model,environment:'synthetic',closedScope:true,documentation};
- const capabilities=diagnosis?createMediaProviderCapabilityRegistry({now,records:[
+ const balancedModel='synthetic-balanced-model',qualityModel='synthetic-quality-model';
+ const capabilities=diagnosis||quotes?createMediaProviderCapabilityRegistry({now,records:[
   {...entry,qualification},
+  {...entry,model:balancedModel,qualification:{...qualification,qualities:['reference-fidelity','scene-continuity']}},
+  {...entry,model:qualityModel,qualification:{...qualification,qualities:['reference-fidelity','scene-continuity','visual-detail']}},
   {...entry,model:'synthetic-documented-model'},
   {...entry,model:'synthetic-unbounded-scope-model',closedScope:false},
   {...entry,model:'synthetic-stale-model',documentation:{...documentation,expiresAt:'2030-02-01T00:00:00.000Z'}},
   {...entry,model:'synthetic-expired-qualification',qualification:{...qualification,expiresAt:'2030-02-01T00:00:00.000Z'}},
  ]}):undefined;
+ const market={currency:'USD',region:'synthetic-test-region',serviceTier:'synthetic-standard'};
+ const rate=(model,creditUnits,micros)=>({provider,model,...market,environment:'synthetic',
+  profile:{kind:'image',width:640,height:480,durationMs:null,referenceKind:null},
+  provenance:{...documentation,source:'fixture://reviewed-tariff/v1',digest:'d'.repeat(64)},
+  creatorPricing:{creditUnits,microsPerCredit:'12345',provenance:{...documentation,source:'fixture://credit-policy/v1',digest:'e'.repeat(64)}},
+  components:{request:{unit:'request',micros,perUnits:3},output:null,duration:null,reference:null,
+   input:{unit:'byte',micros:'10',perUnits:3,expectedUnits:2000,maximumUnits:3000},transfer:null,storage:null,other:null},
+ });
+ const tariffRows=[rate(model,2,'10001'),rate(balancedModel,3,'20001'),rate(qualityModel,5,'30001')];
+ let catalogue=quotes?createMediaTariffRegistry({records:tariffRows}):undefined;
+ const entitlement=db.collection('movie_mentor_inference_entitlement');
+ const reservations=db.collection('movie_mentor_inference_spend_reservation');
+ if(quotes){
+  await entitlement.createIndex({principalId:1},{unique:true});
+  await reservations.createIndex({reservationId:1},{unique:true});
+  await entitlement.insertOne({domain:'iband.movie-mentor.inference-spend',schema:1,principalId:owner,status:'active',
+   remainingUnits:6,reservedUnits:0,consumedUnits:0,entitlementRevision:1});
+  const incomplete=structuredClone(tariffRows[0]);
+  delete incomplete.components.storage;
+  assert.throws(()=>createMediaTariffRegistry({records:[incomplete]}),/MEDIA_TARIFF_INCOMPLETE/);
+  const unknownUnits=structuredClone(tariffRows[0]);
+  unknownUnits.components.input.maximumUnits=null;
+  assert.throws(()=>createMediaTariffRegistry({records:[unknownUnits]}),/MEDIA_TARIFF_BILLING_COMPONENT_INVALID/);
+ }
  if(diagnosis){
   await attempts.createIndex({attemptId:1},{unique:true});
   assert.throws(()=>createMediaProviderCapabilityRegistry({records:[entry,entry]}),/MEDIA_MODEL_DUPLICATE/);
@@ -89,13 +120,32 @@ try{
   }
   return result;
  };
- const boundDb={collection:name=>collections[name]};
+ const boundDb={collection:name=>collections[name]??db.collection(name)};
  const app=express();
+ if(quotes){
+  const frontend=resolve('frontend');
+  const requireFrontend=createRequire(join(frontend,'package.json'));
+  const {build}=requireFrontend('esbuild');
+  const bundle=await build({stdin:{resolveDir:frontend,contents:
+   `import React from 'react';
+    import {createRoot} from 'react-dom/client';
+    import {createProductionWorkspaceReact} from './src/components/studio/mentor/creative-assets/ProductionWorkspaceReact.mjs';
+    const Workspace=createProductionWorkspaceReact(React);
+    const getToken=async()=>${JSON.stringify(owner)};
+    createRoot(document.getElementById('root')).render(React.createElement(Workspace,{
+     projectId:${JSON.stringify(film)},sessionId:'synthetic-quote-browser-session',authenticated:true,getToken,
+    }));`},bundle:true,format:'esm',write:false,minify:true});
+  app.get('/synthetic-quote-workbench',(_req,res)=>res.type('html').send(
+   '<!doctype html><html lang="en"><meta charset="utf-8"><title>Synthetic quote court</title><div id="root"></div><script type="module" src="/synthetic-quote-fixture.mjs"></script></html>'));
+  app.get('/synthetic-quote-fixture.mjs',(_req,res)=>res.type('js').send(bundle.outputFiles[0].text));
+ }
  binding=prepareMovieMentorCreativeAssetIngress({app,connection:{readyState:1,db:boundDb,getClient:()=>client},
-  generationEvidence:diagnosis?{capabilities,readAttempt:({attemptId})=>attempts.findOne({attemptId})}:undefined,
+  generationEvidence:diagnosis||quotes?{capabilities,readAttempt:({attemptId})=>attempts.findOne({attemptId}),
+   ...(quotes?{readTariffs:()=>catalogue,quoteClock:()=>new Date(quoteTime)}:{})}:undefined,
   env:{MOVIE_MENTOR_CREATIVE_ASSETS_ENABLED:'true',MOVIE_MENTOR_CREATIVE_MEDIA_ROOT:media}});
  await binding.start({async authenticateOwner(syntheticIdentity){
   if(beforeResultAuthentication)await beforeResultAuthentication();
+  if(sessionActive&&syntheticIdentity==='synthetic-rotated-owner-session')return owner;
   return sessionActive&&[owner,stranger].includes(syntheticIdentity)?syntheticIdentity:null;
  },authorizeCreativeAssetProject(actor,project){return actor===owner&&project===film;},
  readGenerationContext(actor,project){return actor===owner&&project===film?{
@@ -121,6 +171,7 @@ try{
   assert.equal(response.status,200,name+': '+JSON.stringify(payload));
   return payload;
  }
+
  const makeVersion=async(id,color,parentVersionId)=>{
   const file=join(root,id+'.mp4');
   execFileSync('/usr/bin/ffmpeg',['-hide_banner','-loglevel','error','-f','lavfi','-i',
@@ -281,6 +332,142 @@ try{
   assert.deepEqual(await snapshotDb(),beforeDb);
   assert.equal(escaped,0);
   console.log('GREEN GENERATION_CAPABILITY_PHYSICAL_EXACT_PROFILE_DOCUMENTED_QUALIFIED_STALE_AND_UNKNOWN');
+ }
+
+ if(quotes){
+  const draft={intent:'Synthetic intent',prompt:'Preserve the original synthetic prompt',sceneId:'scene-1',reference:null,
+   requirements:{story:{value:'Synthetic story',notApplicable:false,decisionId:''},
+    ...Object.fromEntries(['character','wardrobe','props','location','lighting','sceneContinuity']
+     .map(key=>[key,{value:'',notApplicable:true,decisionId:''}]))},
+   output:{kind:'image',width:640,height:480,durationMs:null}};
+  const preflight=await ok('reviewGenerationPreparation',{impact:sourceRequest,draft});
+  const preparation={impact:sourceRequest,draft,expectedPreparationDigest:preflight.preparationDigest};
+  const quoteInput={preparation,market};
+  const read=async addition=>{
+   const result=await ok('reviewGenerationQuote',{...quoteInput,...addition});
+   assert.deepEqual([result.generationAuthorized,result.reservationAuthorized,result.chargeAuthorized],[false,false,false]);
+   return result;
+  };
+  const intact=await entitlement.findOne({principalId:owner});
+  const balanced=await read();
+  assert.equal(balanced.preference,'balanced');
+  assert.equal(balanced.quote.model,balancedModel);
+  assert.equal(balanced.quote.environment,'synthetic');
+  assert.equal(balanced.quote.creditUnits,3);
+  assert.equal(balanced.quote.creatorEquivalentMicros,'37035');
+  assert.equal(balanced.quote.providerCosts.estimatedMicros,'13334');
+  assert.equal(balanced.quote.providerCosts.reviewedUpperMicros,'16667');
+  assert.equal(balanced.quote.providerCosts.enforceableMaximumMicros,null);
+  assert.equal(balanced.quote.remainingCredits,6);
+  assert.equal(balanced.quote.projectedRemainingCredits,3);
+  assert.equal((await read({preference:'economy'})).quote.model,model);
+  assert.equal((await read({preference:'quality'})).quote.model,qualityModel);
+  assert.equal((await read({preference:'economy',qualityPriority:'visual-detail'})).quote.model,qualityModel);
+  assert.equal((await read({preference:'manual',manualModel:{provider,model}})).quote.model,model);
+  assert.equal((await read({preference:'manual',manualModel:{provider,model:'synthetic-no-tariff'}})).status,'no-qualified-tariff');
+  assert.equal((await read({market:{...market,region:'another-region'}})).status,'no-qualified-tariff');
+  const confirm={...quoteInput,reviewToken:balanced.reviewToken};
+  assert.equal((await read({reviewToken:balanced.reviewToken})).reviewed,true);
+  assert.equal((await read({reviewToken:balanced.reviewToken})).reviewed,true,'repeat remains read-only');
+  assert.equal((await post('reviewGenerationQuote',{...confirm,reviewToken:'bad.'+'a'.repeat(64)})).status,409);
+  assert.equal((await post('reviewGenerationQuote',{...confirm,sessionBinding:'0'.repeat(64)})).status,400);
+  assert.equal((await post('reviewGenerationQuote',confirm,{actor:stranger})).status,403);
+  assert.equal((await post('reviewGenerationQuote',confirm,{project:'another-film'})).status,403);
+  assert.equal((await post('reviewGenerationQuote',confirm,{actor:'synthetic-rotated-owner-session'})).status,409);
+  sessionActive=false;
+  try{assert.equal((await post('reviewGenerationQuote',confirm)).status,401);}finally{sessionActive=true;}
+  let authChecks=0;
+  beforeResultAuthentication=()=>{if(++authChecks===2)sessionActive=false;};
+  try{assert.equal((await post('reviewGenerationQuote',confirm)).status,403);}
+  finally{sessionActive=true;beforeResultAuthentication=null;}
+  assert.equal(authChecks,2);
+  assert.equal((await post('reviewGenerationQuote',{...confirm,preparation:{...preparation,draft:{...draft,prompt:'different'}}})).status,409);
+  quoteTime+=300000;
+  try{assert.equal((await post('reviewGenerationQuote',confirm)).status,409);}finally{quoteTime=now().getTime();}
+  catalogue=createMediaTariffRegistry({records:tariffRows.map(row=>row.model===balancedModel?rate(balancedModel,3,'20010'):row)});
+  assert.equal((await post('reviewGenerationQuote',confirm)).status,409);
+  catalogue=createMediaTariffRegistry({records:tariffRows.filter(row=>row.model!==balancedModel)});
+  assert.notEqual((await read()).quote.model,balancedModel);
+  assert.equal((await post('reviewGenerationQuote',confirm)).status,409,'confirm must never substitute another eligible model');
+  catalogue=createMediaTariffRegistry({records:tariffRows.map(row=>({...row,provenance:{...row.provenance,expiresAt:'2030-02-01T00:00:00.000Z'}}))});
+  assert.equal((await read()).status,'no-qualified-tariff');
+  catalogue=createMediaTariffRegistry({records:tariffRows.map(row=>({...row,components:{...row.components,
+   input:{...row.components.input,expectedUnits:2,maximumUnits:5}}}))});
+  assert.equal((await read()).status,'no-qualified-tariff','the full structured draft does not fit the reviewed input quantities');
+  const capRate=micros=>({...tariffRows[0],components:{...tariffRows[0].components,
+   request:{unit:'request',micros,perUnits:1},input:null}});
+  catalogue=createMediaTariffRegistry({records:[capRate('1000000')]});
+  assert.equal((await read()).quote.providerCosts.reviewedUpperMicros,'1000000');
+  catalogue=createMediaTariffRegistry({records:[capRate('1000001')]});
+  assert.equal((await read()).status,'no-qualified-tariff');
+  catalogue=createMediaTariffRegistry({records:tariffRows});
+  const {chromium}=await import('playwright');
+  const browser=await chromium.launch({headless:true,executablePath:process.env.STUDIO_BROWSER_EXECUTABLE||'/usr/bin/chromium'});
+  try{
+   const page=await browser.newPage();
+   await page.clock.setFixedTime(new Date(quoteTime));
+   await page.goto(base+'/synthetic-quote-workbench');
+   await page.getByLabel('Asset family',{exact:true}).fill(family);
+   const impact=page.getByRole('region',{name:'Regeneration impact review'});
+   await impact.getByRole('button',{name:'Review regeneration impact'}).click();
+   await impact.getByText('Selected source version: '+versionId,{exact:true}).waitFor();
+   const prep=page.getByRole('region',{name:'Generation preparation'});
+   const prepare=()=>prep.getByRole('button',{name:'Review preparation'}).click();
+   await prepare();
+   await prep.getByRole('button',{name:'Mark findings reviewed'}).waitFor();
+   await prep.getByLabel('Saved scene',{exact:true}).selectOption('scene-1');
+   for(const [label,value] of [['Creator intent',draft.intent],['Generation prompt',draft.prompt],['Story beat','Synthetic story'],
+    ['Output width in pixels','640'],['Output height in pixels','480']]){
+    await prep.getByLabel(label,{exact:true}).fill(value);
+   }
+   for(const label of ['Character identity','Wardrobe','Props','Location','Lighting','Scene continuity']){
+    await prep.getByLabel(label+' not applicable',{exact:true}).check();
+   }
+   await prep.getByLabel('Output kind',{exact:true}).selectOption('image');
+   await prepare();
+   await prep.getByText('No missing or conflicting structured requirements were detected.',{exact:true}).waitFor();
+   const panel=page.getByRole('region',{name:'Generation quote review'});
+   await panel.getByLabel('Billing region',{exact:true}).fill(market.region);
+   await panel.getByLabel('Service tier',{exact:true}).fill(market.serviceTier);
+   const calculate=()=>panel.getByRole('button',{name:'Check model and quote',exact:true}).click();
+   const approval=panel.getByRole('button',{name:'Confirm review of this exact quote',exact:true});
+   await calculate();
+   await panel.getByRole('heading',{name:provider+' / '+balancedModel,exact:true}).waitFor();
+   await panel.getByText('3 creator credits · monetary equivalent USD 0.037035',{exact:true}).waitFor();
+   await panel.getByText('Available credits 6 · after proposed cost 3',{exact:true}).waitFor();
+   await panel.getByText('Synthetic tariff and capability evidence.',{exact:true}).waitFor();
+   await approval.click();
+   await panel.getByText('Exact quote reviewed. No credits were held or spent.',{exact:true}).waitFor();
+   await calculate();
+   await approval.waitFor();
+   catalogue=createMediaTariffRegistry({records:tariffRows.map(row=>row.model===balancedModel?rate(balancedModel,3,'20011'):row)});
+   try{
+    await approval.click();
+    await panel.getByText('Quote review was denied. Recheck the current preparation, model, and price.',{exact:true}).waitFor();
+    assert.equal(await approval.count(),0);
+   }finally{catalogue=createMediaTariffRegistry({records:tariffRows});}
+   await calculate();
+   await approval.waitFor();
+   assert.equal(await prep.getByLabel('Generation prompt',{exact:true}).inputValue(),draft.prompt);
+   await prep.getByLabel('Generation prompt',{exact:true}).fill('Explicit synthetic edit');
+   assert.equal(await approval.count(),0);
+   console.log('GREEN GENERATION_QUOTE_CHROMIUM_EXACT_REVIEW_DENIES_NEW_TARIFF_AND_RETIRES_EDITED_DRAFT');
+  }finally{await browser.close();}
+  assert.deepEqual(await entitlement.findOne({principalId:owner}),intact);
+  await entitlement.updateOne({_id:intact._id},{$set:{remainingUnits:1,entitlementRevision:2}});
+  try{
+   const insufficient=await read();
+   assert.equal(insufficient.status,'insufficient-balance');
+   assert.equal(insufficient.reviewToken,null);
+   assert.equal((await post('reviewGenerationQuote',confirm)).status,409);
+  }finally{await entitlement.replaceOne({_id:intact._id},intact);}
+  assert.deepEqual(await entitlement.findOne({principalId:owner}),intact);
+  assert.equal(await reservations.countDocuments(),0);
+  assert.deepEqual(await snapshotMedia(media),beforeMedia);
+  assert.deepEqual(await snapshotDb(),beforeDb);
+  assert.equal(escaped,0);
+  console.log('GREEN GENERATION_TARIFF_PHYSICAL_EXACT_COST_ALL_PREFERENCES_AND_QUOTE_REVIEW');
+  console.log('GREEN GENERATION_QUOTE_PHYSICAL_FORGERY_STALENESS_BALANCE_SESSION_AND_ZERO_RESERVATIONS');
  }
 
  versionReadBarrier=()=>ok('selectVersion',{familyId:family,versionId:anotherVersion,expectedRevision:1});

@@ -1,4 +1,6 @@
 import {prepareProductionMongooseBinding} from './ProductionMongooseBinding.mjs';
+import {observeMovieMentorEntitlement} from '../MovieMentorEntitlementIssuanceMongoStore.js';
+import {MOVIE_MENTOR_INFERENCE_ENTITLEMENT_COLLECTION} from '../MovieMentorInferenceSpendMongoStore.js';
 
 export const CREATIVE_ASSET_COLLECTIONS = Object.freeze(Object.fromEntries(
  ['assets','versions','cuts','selections','approvals','jobs','drafts']
@@ -27,7 +29,12 @@ export function prepareMovieMentorCreativeAssetIngress({app,connection,env=proce
    },
    authorize(ownerId,projectId){return studio?.authorizeCreativeAssetProject(ownerId,projectId);},
    readGenerationContext:(ownerId,projectId)=>studio?.readGenerationContext?.(ownerId,projectId),
-   generationEvidence,
+   generationEvidence:{...generationEvidence,async readBalance(ownerId){
+    const db=connection.db;
+    if(connection.readyState!==1||!db)return null;
+    const observed=await observeMovieMentorEntitlement(db.collection(MOVIE_MENTOR_INFERENCE_ENTITLEMENT_COLLECTION),ownerId);
+    return connection.readyState===1&&connection.db===db?observed:null;
+   }},
    onError(){console.error('[creative-assets] reconciliation suspended');},
   }
  });
