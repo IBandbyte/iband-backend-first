@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
 # Synthetic only, disposable local Docker. No registry pull, publish or deploy.
 set -euo pipefail
-backend=$(realpath "${1:?usage: qualify.sh BACKEND FRONTEND RECOVERED_ENVELOPE_JSON EVIDENCE_DIR [full|lost|redirect|tls-name]}")
+backend=$(realpath "${1:?usage: qualify.sh BACKEND FRONTEND RECOVERED_ENVELOPE_JSON EVIDENCE_DIR [preflight|full|lost|redirect|tls-name]}")
 frontend=$(realpath "${2:?pinned frontend required}")
 previous=$(realpath "${3:?prior certified fixture envelope evidence required}")
 result=$(realpath "${4:?private evidence directory required}")
 scenario=${5:-full}
-case "$scenario" in full|lost|redirect|tls-name) ;; *) exit 2;; esac
+case "$scenario" in preflight|full|lost|redirect|tls-name) ;; *) exit 2;; esac
 profile=${STUDIO_QUALIFY_PROFILE:-standard}
 case "$profile" in standard|compact|observe) ;; *) echo "Unknown runner profile" >&2; exit 2;; esac
+scope=${STUDIO_QUALIFY_SCOPE:-local}
+case "$scope" in
+ local) test -z "${STUDIO_INDEPENDENT_WITNESS_DIR:-}" ;;
+ external) test "$profile" = compact ;;
+ *) echo "Unknown runner scope" >&2; exit 2 ;;
+esac
 front_tree=06802a10826838b43db4e9343c0e2930ea2d564a
 test "$(git -C "$frontend" rev-parse HEAD^{tree})" = "$front_tree"
 git -C "$backend" diff --quiet HEAD
@@ -28,6 +34,36 @@ cleanup() {
   rm -rf -- "$ctx"
 }
 trap cleanup EXIT
+security=$(d info --format '{{range .SecurityOptions}}{{println .}}{{end}}')
+if ! grep -qx 'name=rootless' <<< "$security" || [[ $(d info --format '{{.CgroupVersion}}') != 2 ]]; then
+ echo "PREFLIGHT HOLD rootless Docker and cgroup v2 are required" >&2
+ exit 1
+fi
+printf 'PREFLIGHT PASS rootless-docker-cgroup-v2\n'
+preflight="$backend/scripts/studio-release/external-counted/runner_preflight.py"
+preflight_host() {
+  PYTHONPATH="$backend/scripts/studio-spend" /usr/bin/python3 -B "$preflight" "$@"
+}
+external_broker=()
+if [[ $scope == external ]]; then
+ : "${STUDIO_RUNNER_DOCKER_DISK:?approved dedicated runner disk mount}"
+ : "${STUDIO_RUNNER_DOCKER_DISK_MAX_BYTES:?approved maximum disk capacity}"
+ docker_data_root=$(d info --format '{{.DockerRootDir}}')
+ preflight_host host "$docker_data_root" "$STUDIO_RUNNER_DOCKER_DISK" "$STUDIO_RUNNER_DOCKER_DISK_MAX_BYTES" "$result"
+ if [[ $scenario != preflight ]]; then
+  : "${STUDIO_INDEPENDENT_WITNESS_DIR:?approved independent witness relay directory}"
+  : "${STUDIO_WITNESS_AUTH_DIR:?directory containing signed witness authority files}"
+  : "${STUDIO_WITNESS_SIGNERS_SHA256:?Creator-pinned allowed-signers file SHA-256}"
+  witness_root=$(realpath "$STUDIO_INDEPENDENT_WITNESS_DIR")
+  witness_auth=$(realpath "$STUDIO_WITNESS_AUTH_DIR")
+  test -S "$witness_root/witness.sock"
+  preflight_host policy "$witness_auth" "$STUDIO_WITNESS_SIGNERS_SHA256" "$backend_tree" "$front_tree" "$scenario"
+  witness_mount="type=bind,source=$witness_root,target=/runner/witness,readonly"
+  external_broker=(--mount "type=bind,source=$witness_auth/allowed-signers,target=/runner/witness-trust/allowed-signers,readonly"
+     --tmpfs /tmp:noexec,nosuid,nodev,size=4m --env STUDIO_EXTERNAL_WITNESS=true
+     --env "STUDIO_WITNESS_SIGNERS_SHA256=$STUDIO_WITNESS_SIGNERS_SHA256")
+ fi
+fi
 while read -r path; do
   if [[ $path == *.py ]]; then git -C "$backend" show "HEAD:$path" > "$ctx/$(basename "$path")"; fi
 done < <(git -C "$backend" ls-tree -r --name-only HEAD -- scripts/studio-spend scripts/studio-release/external-counted)
@@ -45,22 +81,50 @@ grep -qx 'VERSION_CODENAME=trixie' /etc/os-release
  d import --change 'ENV PYTHONDONTWRITEBYTECODE=1' --change 'WORKDIR /runner-code' \
    --change 'ENTRYPOINT ["/usr/bin/python3","-Bu","/runner-code/roles.py"]' - "$tag"
 
-for volume in ipc ledger authority witness-storage witness provider trust trace origin-identity plan; do
- d volume create "$tag-$volume" >/dev/null
-done
+
 mount_role() { printf 'type=volume,source=%s-%s,target=/runner/%s%s' "$tag" "$1" "$1" "${2:-}"; }
-hard=(--pull=never --network none --read-only --cap-drop ALL --security-opt no-new-privileges)
+hard=(--pull=never --network none --cgroupns private --read-only --cap-drop ALL --security-opt no-new-privileges)
 for runtime in /usr/bin /usr/lib /usr/lib64 /etc/ssl/openssl.cnf; do
   test -e "$runtime"
   hard+=(--mount "type=bind,source=$runtime,target=$runtime,readonly")
 done
-common=(--mount "$(mount_role plan ,readonly)")
 small_role=()
 worker_role=()
-if [[ $profile == compact ]]; then
- small_role=(--memory 128m --memory-swap 128m)
+if [[ $profile == compact || $scenario == preflight ]]; then
+ small_role=(--memory 128m --memory-swap 128m --cpus .5)
  worker_role=(--memory 3g --memory-swap 3g --cpus 2)
+ probe_status=0
+ for role in worker small; do
+  if [[ $role == worker ]]; then
+    limits=("${worker_role[@]}") mem=3221225472 cpu=2000
+  else
+    limits=("${small_role[@]}") mem=134217728 cpu=500
+  fi
+  d run --rm "${hard[@]}" "${limits[@]}" \
+     --tmpfs /work:exec,size=640m --tmpfs /tmp:exec,size=768m --tmpfs /disk-probe:noexec,size=1m \
+     --entrypoint /usr/bin/python3 "$tag" -B /runner-code/runner_preflight.py kernel "$role" "$mem" "$cpu" || probe_status=1
+ done
+ if [[ $probe_status != 0 ]]; then exit 1; fi
+ if [[ $scenario == preflight ]]; then
+   printf 'PREFLIGHT PASS resource-and-isolation-only\n'
+   exit 0
+ fi
 fi
+if [[ $scope == external ]]; then
+ d run --rm "${hard[@]}" "${small_role[@]}" --mount "$witness_mount" "${external_broker[@]}" \
+    --entrypoint /usr/bin/python3 "$tag" -B /runner-code/runner_preflight.py witness "$STUDIO_WITNESS_SIGNERS_SHA256"
+fi
+for volume in ipc ledger authority witness-storage witness provider trust trace origin-identity plan; do
+ d volume create "$tag-$volume" >/dev/null
+ if [[ $scope == external ]]; then
+  mounted=$(d volume inspect --format '{{.Driver}} {{.Mountpoint}}' "$tag-$volume")
+  [[ $mounted == "local $docker_data_root/volumes/"* ]] || {
+    echo "PREFLIGHT HOLD session volume outside the dedicated Docker data disk" >&2
+    exit 1
+  }
+ fi
+done
+common=(--mount "$(mount_role plan ,readonly)")
 measure_role() {
   local role=$1 limit=$2
   d exec "$tag-$role" sh -ec '
@@ -101,9 +165,8 @@ wait_for() {
   d logs "$cname" >&2
   return 1
 }
-if [[ -n ${STUDIO_INDEPENDENT_WITNESS_DIR:-} ]]; then
- witness_mount="type=bind,source=$(realpath "$STUDIO_INDEPENDENT_WITNESS_DIR"),target=/runner/witness,readonly"
- witness_scope=operator-supplied-socket-administration-unverified
+if [[ $scope == external ]]; then
+ witness_scope=challenge-auth-and-signed-custody-statement
 else
  witness_mount=$(mount_role witness ,readonly)
  witness_scope=local-namespace-only
@@ -115,7 +178,7 @@ d run -d "${hard[@]}" "${small_role[@]}" --name "$tag-provider" --mount "$(mount
   --mount "$(mount_role trust ,readonly)" --mount "$(mount_role trace)" \
   --mount "$(mount_role origin-identity ,readonly)" "$tag" "$provider_mode" >/dev/null
 wait_for "$tag-provider" TLS_ORIGIN_READY
-d run -d "${hard[@]}" "${small_role[@]}" --name "$tag-broker" "${common[@]}" --mount "$witness_mount" \
+d run -d "${hard[@]}" "${small_role[@]}" --name "$tag-broker" "${common[@]}" --mount "$witness_mount" "${external_broker[@]}" \
   --mount "$(mount_role ipc)" --mount "$(mount_role provider ,readonly)" --mount "$(mount_role trace ,readonly)" \
   --mount "$(mount_role trust ,readonly)" --mount "$(mount_role ledger)" --mount "$(mount_role authority)" \
   "$tag" broker >/dev/null
@@ -124,7 +187,7 @@ probe() {
  d run --rm "${hard[@]}" "${common[@]}" --mount "$(mount_role ipc ,readonly)" \
    --entrypoint /usr/bin/python3 "$tag" -Bu /runner-code/probe.py "$1"
 }
-printf 'backend_tree=%s frontend_tree=%s witness=%s scenario=%s profile=%s\n' "$backend_tree" "$front_tree" "$witness_scope" "$scenario" "$profile"
+printf 'backend_tree=%s frontend_tree=%s witness=%s scenario=%s profile=%s scope=%s\n' "$backend_tree" "$front_tree" "$witness_scope" "$scenario" "$profile" "$scope"
 namespaces() {
   d inspect --format '{{.HostConfig.NetworkMode}} {{range .Mounts}}{{.Destination}} {{end}}' "$@"
 }
@@ -227,7 +290,7 @@ d run --rm "${hard[@]}" --entrypoint /bin/sh --mount "$(mount_role ledger)" "$ta
   cmp /runner/ledger/before-dispatch /runner/ledger/journey.sqlite
   echo "LEDGER_ONLY_SAME_INODE_RESTORE"
 '
-d run -d "${hard[@]}" "${small_role[@]}" --name "$tag-broker" "${common[@]}" --mount "$witness_mount" \
+d run -d "${hard[@]}" "${small_role[@]}" --name "$tag-broker" "${common[@]}" --mount "$witness_mount" "${external_broker[@]}" \
   --mount "$(mount_role ipc)" --mount "$(mount_role provider ,readonly)" --mount "$(mount_role trace ,readonly)" \
   --mount "$(mount_role trust ,readonly)" --mount "$(mount_role ledger)" --mount "$(mount_role authority)" \
   "$tag" broker >/dev/null

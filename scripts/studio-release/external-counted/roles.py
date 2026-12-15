@@ -21,7 +21,8 @@ from model_financial_authority import INPUT_RATE, MODEL, OUTPUT_RATE, STANDARD_T
 from provider_gate import Denied, OutcomeUncertain
 from run_application_counted_fixture import COUNT_CHARGE, MAX_FIXTURE_INPUT, SYNTHETIC_COUNT_FEE, digest
 from structured_envelope_review import unique_object
-from witness_service import WitnessClient, serve_witness
+from witness_service import SignedWitnessClient, WitnessClient, serve_witness
+from witness_signatures import check_keyring
 
 FIXTURE_NAME = "studio-provider.test"
 FRAME = 2_000_000  # Full fixture evidence is returned only over local IPC.
@@ -256,7 +257,13 @@ class BrokerRole:
 def broker():
     if ctypes.CDLL(None, use_errno=True).prctl(4, 0, 0, 0, 0) != 0:
         raise Denied("fixture credential custody requires a private process")
-    role = BrokerRole(ROOT / "ledger", ROOT / "authority", WitnessClient(ROOT / "witness" / "witness.sock"),
+    path = ROOT / "witness" / "witness.sock"
+    if os.environ.get("STUDIO_EXTERNAL_WITNESS") == "true":
+        approved = check_keyring(ROOT / "witness-trust" / "allowed-signers", os.environ.get("STUDIO_WITNESS_SIGNERS_SHA256"))
+        witness = SignedWitnessClient(path, approved)
+    else:
+        witness = WitnessClient(path)
+    role = BrokerRole(ROOT / "ledger", ROOT / "authority", witness,
                       ROOT / "trace" / "posts.ndjson", ROOT / "plan" / "plan.json")
     endpoint = ROOT / "ipc" / "broker.sock"
     endpoint.unlink(missing_ok=True)
