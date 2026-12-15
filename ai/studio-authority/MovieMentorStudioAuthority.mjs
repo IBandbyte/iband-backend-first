@@ -25,6 +25,7 @@ import {createServerProjectSelectionAuthority} from './isolated-server-original-
 import {createStudioOwnerVaultAuthority} from './isolated-studio-owner-vault-authority.mjs';
 import {createNativeFilmRegistration} from './isolated-native-film-registration.mjs';
 import {createStudioVaultExpressRouter} from './isolated-studio-vault-express-router.mjs';
+import {createProductionBudgetProjectStore} from '../creative-assets/ProductionBudgetProjectStore.mjs';
 
 const publishableMentorStatuses=new Set(['mentor-response-ready','clarification-required','continuity-clarification-required']);
 export function studioMentorPublicationResponse(value,{projectId,creatorTurnId,requestDigest}){
@@ -296,27 +297,31 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
  }
  function canonicalPublication(){return canonicalExecution().strict;
  }
- async function readCreativeAssetFilm(ownerId,projectId){
+ async function readCreativeAssetFilm(ownerId,projectId,session){
   if(!ownerId||typeof projectId!=='string')return null;
   const proof=await ownershipAuthority.authorizeProject({principal:{authenticated:true,principalId:ownerId},projectId});
   if(proof?.authorized!==true)return null;
-  const [project,canonical]=await Promise.all([
-   projects.findOne({_id:projectId,ownerId}),
-   provenance.states.findOne({projectId,ownerId,ownershipRevision:proof.ownershipRevision,revoked:false}),
-  ]);
-  return await readPublishedStudioFilm({gate,project,canonical})?{project,canonical}:null;
+  const loadProject=()=>projects.findOne({_id:projectId,ownerId},{session});
+  const loadCanonical=()=>provenance.states.findOne({projectId,ownerId,ownershipRevision:proof.ownershipRevision,revoked:false},{session});
+  const [project,canonical]=session?[await loadProject(),await loadCanonical()]:await Promise.all([loadProject(),loadCanonical()]);
+  return await readPublishedStudioFilm({gate,project,canonical,session})?{project,canonical}:null;
  }
  async function authorizeCreativeAssetProject(ownerId,projectId){
   return Boolean(await readCreativeAssetFilm(ownerId,projectId));
  }
+ async function readActiveCreativeVault(ownerId,projectId,session){
+  const binding=await bindings.findOne({ownerId,revoked:false},{session});
+  if(!binding)return null;
+  const vaultState=await provenance.states.findOne({projectId:binding.vaultId,ownerId,revoked:false,
+   'state.content.activeProjectId':projectId},{session});
+  if(!vaultState||!await verifyStudioPublication({gate,canonical:vaultState,session}))return null;
+  return vaultState;
+ }
  async function readGenerationContext(ownerId,projectId){
   const film=await readCreativeAssetFilm(ownerId,projectId);
   if(!film||film.canonical.activeWriterFence||film.canonical.activeAdoptionGrant)return null;
-  const binding=await bindings.findOne({ownerId,revoked:false});
-  if(!binding)return null;
-  const vaultState=await provenance.states.findOne({projectId:binding.vaultId,ownerId,revoked:false,
-   'state.content.activeProjectId':projectId});
-  if(!vaultState||!await verifyStudioPublication({gate,canonical:vaultState}))return null;
+  const vaultState=await readActiveCreativeVault(ownerId,projectId);
+  if(!vaultState)return null;
   const entry=vaultState.state.content.projects.find(item=>item.id===projectId&&item.ownerId===ownerId);
   if(!entry)return null;
   const authority=await readAuthoritativeTurnSource({projectId});
@@ -330,6 +335,19 @@ export async function createMovieMentorStudioAuthority({connection=mongoose.conn
     item.current===true&&item.authority==='creator'&&typeof item.decisionId==='string'),
   };
  }
+ const productionBudgetStore=createProductionBudgetProjectStore({client,projects,async readScope(ownerId,projectId,session){
+  const film=await readCreativeAssetFilm(ownerId,projectId,session);
+  if(!film||film.canonical.activeWriterFence||film.canonical.activeAdoptionGrant)return null;
+  const selected=await readActiveCreativeVault(ownerId,projectId,session);
+  if(!selected)return null;
+  const {project}=film;
+  const budget=project.productionBudget??{revision:0,history:[]};
+  return {project,...budget,scenes:project.state.scenes,async fence(session){
+   const result=await gate.states.updateOne({_id:selected._id,ownerId,revision:selected.revision,revoked:false,
+    'state.content.activeProjectId':projectId},{$inc:{filmDevelopmentFence:1}},{session});
+   if(result.modifiedCount!==1)throw Error('BUDGET_FILM_SELECTION_CHANGED');
+  }};
+ }});
  const vaultRouter=createStudioVaultExpressRouter({authority:vault,authenticateOwner});
- return Object.freeze({authenticateOwner,authorizeCreativeAssetProject,readGenerationContext,withRequestAuthentication,vault,selection,provenance,gate,registration,establishAndRegister,atomicAccept,vaultRouter,bindCreatorTurn:publication.bind,canonicalPublication,canonicalExecution});
+ return Object.freeze({authenticateOwner,authorizeCreativeAssetProject,readGenerationContext,productionBudgetStore,withRequestAuthentication,vault,selection,provenance,gate,registration,establishAndRegister,atomicAccept,vaultRouter,bindCreatorTurn:publication.bind,canonicalPublication,canonicalExecution});
 }

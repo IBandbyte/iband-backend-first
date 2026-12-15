@@ -749,6 +749,18 @@ export function ClerkProvider({children,publishableKey}){
     assert.deepEqual(await checkpoint(),before);
     console.log('GREEN APPLICATION_GENERATION_QUOTE_EMPTY_PRODUCTION_REGISTRIES_AND_ZERO_FINANCIAL_MUTATION');
    }
+   if(process.env.STUDIO_PRODUCTION_BUDGET_PHYSICAL==='true'){
+    const budget=workbench.getByRole('region',{name:'Film budget'});
+    await budget.getByLabel('Budget scene',{exact:true}).selectOption(sceneId);
+    await budget.getByLabel('Planned output name',{exact:true}).fill('Unquoted local film output');
+    await budget.getByRole('button',{name:'Add planned output',exact:true}).click();
+    await budget.getByRole('button',{name:'Review proposed budget',exact:true}).click();
+    await budget.getByText('Incomplete forecast · 0 of 1 outputs have current quotes.',{exact:true}).waitFor();
+    await budget.getByText('Unquoted local film output · Quote missing',{exact:true}).waitFor();
+    assert.equal(await budget.getByRole('button',{name:'Approve planning budget',exact:true}).count(),0);
+    assert.deepEqual(await checkpoint(),before);
+    console.log('GREEN APPLICATION_PRODUCTION_BUDGET_UNPRICED_OUTPUT_HAS_NO_APPROVAL_OR_CHARGE');
+   }
    const authHeaders={authorization:'Bearer '+token,'content-type':'application/json',origin};
    const planning=await (await fetch(base+'/studio/owned-films',{method:'POST',headers:authHeaders,body:'{}'})).json();
    const savedBrief=planning.films.find(item=>item.projectId===filmA).brief;
@@ -785,10 +797,20 @@ export function ClerkProvider({children,publishableKey}){
    }finally{clearTimeout(timeout);}
    await openFilm(page,filmB);
    release();
+   if(process.env.STUDIO_PRODUCTION_BUDGET_PHYSICAL==='true'){
+    const budget=workbench.getByRole('region',{name:'Film budget'});
+    await budget.getByText('No budget revision has been approved.',{exact:true}).waitFor();
+    assert.equal(await budget.getByRole('option',{name:/Unquoted local film output/}).count(),0);
+   }
    assert.equal(await workbench.getByRole('button',{name:/version-a at 1600 ms/}).count(),0);
    assert.equal(await review.getByText(/Selected source version:/).count(),0);
    if(generation)assert.equal(await prep.getByLabel('Generation prompt',{exact:true}).inputValue(),'');
    await openFilm(page,filmA);
+   if(process.env.STUDIO_PRODUCTION_BUDGET_PHYSICAL==='true'){
+    const budget=workbench.getByRole('region',{name:'Film budget'});
+    await budget.getByRole('option',{name:/Unquoted local film output/}).waitFor({state:'attached'});
+    console.log('GREEN APPLICATION_PRODUCTION_BUDGET_UNSAVED_OUTPUT_FOLLOWS_ONLY_ITS_FILM');
+   }
    await workbench.getByRole('button',{name:/version-a at 1600 ms/}).waitFor();
    assert.equal(await review.getByText(/Selected source version:/).count(),0);
    if(generation){

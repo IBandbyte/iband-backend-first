@@ -40,7 +40,8 @@ export async function mountMovieMentorStudioServerIngress({app,browserOriginAuth
    },composed.router);
    mounted=true;reason='studio-canonical-owner-proven';
    creativeAssetAuthority=Object.freeze({authenticateOwner:authority.authenticateOwner,
-    authorizeCreativeAssetProject:authority.authorizeCreativeAssetProject,readGenerationContext:authority.readGenerationContext});
+    authorizeCreativeAssetProject:authority.authorizeCreativeAssetProject,readGenerationContext:authority.readGenerationContext,
+    productionBudgetStore:authority.productionBudgetStore});
   }catch{reason='studio-readiness-unproven';}
  }
  app.use('/studio',(_req,res)=>res.status(mounted?404:503).json({ok:false}));

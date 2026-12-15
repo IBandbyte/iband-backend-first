@@ -1,3 +1,5 @@
+import {createProductionBudgetProjectStore} from '../ai/creative-assets/ProductionBudgetProjectStore.mjs';
+import {verifyPhysicalBudget} from './verify-production-budget-witness.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync, spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -41,8 +43,9 @@ const root=await mkdtemp(join(tmpdir(),'studio-regeneration-'));
 const dbRoot=await mkdtemp(join(root,'mongo-'));
 const media=await mkdtemp(join(root,'media-'));
 const databasePort=await port();
+const budgeting=process.env.STUDIO_PRODUCTION_BUDGET_PHYSICAL==='true';
 const child=spawn(mongo,['--bind_ip','127.0.0.1','--port',String(databasePort),'--dbpath',dbRoot,
- '--wiredTigerCacheSizeGB','0.25','--wiredTigerEngineConfigString','log=(file_max=10MB)'],{stdio:'ignore'});
+ ...(budgeting?['--replSet','budgetFixture','--oplogSize','16']:[]),'--wiredTigerCacheSizeGB','0.25','--wiredTigerEngineConfigString','log=(file_max=10MB)'],{stdio:'ignore'});
 const exited=once(child,'exit');
 const client=new mongoose.mongo.MongoClient('mongodb://127.0.0.1:'+databasePort+'/studio_regeneration_fixture?directConnection=true',
  {serverSelectionTimeoutMS:350});
@@ -52,6 +55,15 @@ let escaped=0;
 try{
  for(let step=0;step<50;step++){
   try{await client.connect();break;}catch(error){if(child.exitCode!==null||step===49)throw error;await delay(100);}
+ }
+ if(budgeting){
+  const admin=client.db('admin');
+  await admin.command({replSetInitiate:{_id:'budgetFixture',members:[{_id:0,host:'127.0.0.1:'+databasePort}]}});
+  for(let attempt=0;attempt<100;attempt++){
+   if((await admin.command({hello:1})).isWritablePrimary)break;
+   if(attempt===99)throw Error('Could not start isolated budget replica set');
+   await delay(100);
+  }
  }
  const db=client.db();
  await prepareCreativeAssetBrowserCollections(db);
@@ -121,12 +133,20 @@ try{
   return result;
  };
  const boundDb={collection:name=>collections[name]??db.collection(name)};
- const app=express();
+ const scenes=[{id:'scene-1',text:'Synthetic scene at dawn'},{id:'scene-2',text:'Synthetic scene at dusk'}];
+ const projects=db.collection('projects');
+ if(budgeting)await projects.insertOne({_id:film,ownerId:owner,revision:1,state:{scenes}});
+ const productionBudgetStore=budgeting?createProductionBudgetProjectStore({projects,client,async readScope(actor,projectId,session){
+  if(actor!==owner||projectId!==film)return null;
+  const project=await projects.findOne({_id:projectId,ownerId:actor},{session});
+  return project?{project,scenes:project.state.scenes,...(project.productionBudget??{revision:0,history:[]})}:null;
+ }}):undefined;
+ let bundle;
  if(quotes){
   const frontend=resolve('frontend');
   const requireFrontend=createRequire(join(frontend,'package.json'));
   const {build}=requireFrontend('esbuild');
-  const bundle=await build({stdin:{resolveDir:frontend,contents:
+  bundle=await build({stdin:{resolveDir:frontend,contents:
    `import React from 'react';
     import {createRoot} from 'react-dom/client';
     import {createProductionWorkspaceReact} from './src/components/studio/mentor/creative-assets/ProductionWorkspaceReact.mjs';
@@ -135,6 +155,10 @@ try{
     createRoot(document.getElementById('root')).render(React.createElement(Workspace,{
      projectId:${JSON.stringify(film)},sessionId:'synthetic-quote-browser-session',authenticated:true,getToken,
     }));`},bundle:true,format:'esm',write:false,minify:true});
+ }
+ async function startFixture(port=0){
+ const app=express();
+ if(bundle){
   app.get('/synthetic-quote-workbench',(_req,res)=>res.type('html').send(
    '<!doctype html><html lang="en"><meta charset="utf-8"><title>Synthetic quote court</title><div id="root"></div><script type="module" src="/synthetic-quote-fixture.mjs"></script></html>'));
   app.get('/synthetic-quote-fixture.mjs',(_req,res)=>res.type('js').send(bundle.outputFiles[0].text));
@@ -147,15 +171,17 @@ try{
   if(beforeResultAuthentication)await beforeResultAuthentication();
   if(sessionActive&&syntheticIdentity==='synthetic-rotated-owner-session')return owner;
   return sessionActive&&[owner,stranger].includes(syntheticIdentity)?syntheticIdentity:null;
- },authorizeCreativeAssetProject(actor,project){return actor===owner&&project===film;},
+ },authorizeCreativeAssetProject(actor,project){return actor===owner&&project===film;},productionBudgetStore,
  readGenerationContext(actor,project){return actor===owner&&project===film?{
   stamp:['synthetic-film-revision-1'],brief:'Synthetic film brief',script:'',approvals:[],
-  scenes:[{id:'scene-1',text:'Synthetic scene at dawn'}],creatorTruth:[{key:'creatorDecision.semantic.scene.light',
+  scenes,creatorTruth:[{key:'creatorDecision.semantic.scene.light',
    decisionKey:'semantic.scene.light',decisionId:'saved-lighting',value:'dawn',current:true,
    authority:'creator',confidenceSource:'creator-confirmed'}],
  }:null;}});
- server=app.listen(0,'127.0.0.1');
+ server=app.listen(port,'127.0.0.1');
  await once(server,'listening');
+ }
+ await startFixture();
  const base='http://127.0.0.1:'+server.address().port;
  globalThis.fetch=(input,options)=>{
   if(new URL(input).origin!==base){escaped++;throw Error('Fixture cannot access a provider');}
@@ -453,6 +479,120 @@ try{
    assert.equal(await approval.count(),0);
    console.log('GREEN GENERATION_QUOTE_CHROMIUM_EXACT_REVIEW_DENIES_NEW_TARIFF_AND_RETIRES_EDITED_DRAFT');
   }finally{await browser.close();}
+  if(budgeting)await verifyPhysicalBudget({ok,post,owner,foreign:stranger,project:film,rotate:'synthetic-rotated-owner-session',
+   async expireSessionAtCommit(body){
+    let authChecks=0;
+    beforeResultAuthentication=()=>{if(++authChecks===3)sessionActive=false;};
+    try{const result=await post('approveProductionBudget',body);assert.equal(authChecks,3);return result.status;}
+    finally{sessionActive=true;beforeResultAuthentication=null;}
+   },
+   closeSession:closed=>{sessionActive=!closed;},makeQuote:async sceneId=>{
+    const inputDraft={...draft,sceneId};
+    const basePrep=await ok('reviewGenerationPreparation',{impact:sourceRequest,draft:inputDraft});
+    const request={preparation:{impact:sourceRequest,draft:inputDraft,expectedPreparationDigest:basePrep.preparationDigest},market};
+    const result=await ok('reviewGenerationQuote',request);
+    return {request,pin:result.planningQuote.pin};
+   },changeTariff(){
+    const previous=catalogue;
+    catalogue=createMediaTariffRegistry({records:tariffRows.map(row=>row.model===balancedModel?rate(balancedModel,3,'20099'):row)});
+    return ()=>{catalogue=previous;};
+   },expireQuote(){
+    const previous=quoteTime;quoteTime+=300000;
+    return ()=>{quoteTime=previous;};
+   },async changeBalance(){
+    const prior=await entitlement.findOne({principalId:owner});
+    await entitlement.updateOne({_id:prior._id},{$set:{remainingUnits:5,entitlementRevision:2}});
+    return ()=>entitlement.replaceOne({_id:prior._id},prior);
+   },async observe(){
+    const project=await projects.findOne({_id:film});
+    return {creatorState:project.state,creativeRevision:project.revision,balance:await entitlement.findOne({principalId:owner}),
+     reservations:await reservations.countDocuments(),media:await snapshotMedia(media),collections:await snapshotDb(),escaped};
+   },async restart(){
+    const port=server.address().port;
+    await new Promise(resolve=>server.close(resolve));
+    await binding.stop();
+    await startFixture(port);
+   },async openBrowser({afterRestart=false}={}){
+    const witness=await chromium.launch({headless:true,executablePath:process.env.STUDIO_BROWSER_EXECUTABLE||'/usr/bin/chromium'});
+    try{
+     const page=await witness.newPage();
+     await page.clock.setFixedTime(new Date(quoteTime));
+     await page.goto(base+'/synthetic-quote-workbench');
+     const budget=page.getByRole('region',{name:'Film budget'});
+     if(afterRestart){
+      await budget.getByText('Approved revision 3',{exact:true}).waitFor();
+      await budget.getByText('Incomplete forecast · 0 of 3 outputs have current quotes.',{exact:true}).waitFor();
+      assert.equal(await budget.getByRole('button',{name:'Approve planning budget',exact:true}).count(),0);
+      return;
+     }
+     const visible=async()=>{
+      await budget.getByText('Approved revision 1',{exact:true}).waitFor();
+      await budget.getByText('Credit shortfall 5',{exact:true}).waitFor();
+      const exact='11 creator credits · USD 0.124994 creator equivalent · USD 0.045003 provider estimate · USD 0.056252 modeled provider upper estimate';
+      await budget.getByText('Complete forecast · '+exact,{exact:true}).waitFor();
+      const dawn=budget.getByRole('region',{name:'Scene budget Synthetic scene at dawn'});
+      await dawn.getByText(/^Known scene subtotal · 6 creator credits/).waitFor();
+     };
+     await visible();
+     await page.reload();
+     await visible();
+     const approveBudget=panel=>panel.getByRole('button',{name:'Approve planning budget',exact:true});
+     catalogue=createMediaTariffRegistry({records:tariffRows.map(row=>row.model===balancedModel?rate(balancedModel,3,'20099'):row)});
+     try{
+      await approveBudget(budget).click();
+      await budget.getByText(/^Approval could not be confirmed\./).waitFor();
+      await budget.getByRole('button',{name:'Reload and review changes',exact:true}).click();
+      await budget.getByText(/^First frame · Model or price changed/).waitFor();
+      await budget.getByText('Approved revision 1',{exact:true}).waitFor();
+      assert.equal(await approveBudget(budget).count(),0);
+     }finally{catalogue=createMediaTariffRegistry({records:tariffRows});}
+     await budget.getByRole('button',{name:'Review proposed budget',exact:true}).click();
+     await approveBudget(budget).waitFor();
+     console.log('GREEN PRODUCTION_BUDGET_CHROMIUM_REQUOTES_CHANGED_PRICE_WITHOUT_OVERWRITING_HISTORY');
+     const endpoint=base+'/production/'+film+'/approveProductionBudget';
+     let intercepted=0;
+     let savedDecision;
+     await page.route(endpoint,async route=>{
+      if(route.request().method()!=='POST')return route.continue();
+      intercepted++;
+      const {decisionId}=route.request().postDataJSON();
+      if(intercepted===1){
+       savedDecision=decisionId;
+       const response=await route.fetch();
+       assert.equal(response.status(),200);
+       await route.abort('connectionreset');
+      }else{
+       assert.equal(decisionId,savedDecision);
+       await route.continue();
+      }
+     });
+     try{
+      await budget.getByRole('button',{name:'Approve planning budget',exact:true}).click();
+      await budget.getByText(/^Approval could not be confirmed\./).waitFor();
+      await budget.getByRole('button',{name:'Retry same budget approval',exact:true}).click();
+      await budget.getByText('Approved revision 2',{exact:true}).waitFor();
+      assert.equal(intercepted,2);
+      assert.equal((await projects.findOne({_id:film})).productionBudget.history.length,2);
+     }finally{await page.unroute(endpoint);}
+     console.log('GREEN PRODUCTION_BUDGET_CHROMIUM_EXACT_SCENE_FILM_TOTALS_AND_RELOAD');
+     console.log('GREEN PRODUCTION_BUDGET_CHROMIUM_LOST_ACK_RETRIES_ONE_APPROVAL');
+     const competitor=await witness.newPage();
+     await competitor.clock.setFixedTime(new Date(quoteTime));
+     await competitor.goto(base+'/synthetic-quote-workbench');
+     const competing=competitor.getByRole('region',{name:'Film budget'});
+     await competing.getByText('Approved revision 2',{exact:true}).waitFor();
+     await approveBudget(competing).waitFor();
+     await approveBudget(budget).click();
+     await budget.getByText('Approved revision 3',{exact:true}).waitFor();
+     await approveBudget(competing).click();
+     await competing.getByText(/^Approval could not be confirmed\./).waitFor();
+     assert.equal((await projects.findOne({_id:film})).productionBudget.history.length,3);
+     await competing.getByRole('button',{name:'Reload and review changes',exact:true}).click();
+     await competing.getByText('Approved revision 3',{exact:true}).waitFor();
+     await competitor.close();
+     console.log('GREEN PRODUCTION_BUDGET_CHROMIUM_COMPETING_TABS_KEEP_THE_WINNING_REVISION');
+    }finally{await witness.close();}
+   }});
   assert.deepEqual(await entitlement.findOne({principalId:owner}),intact);
   await entitlement.updateOne({_id:intact._id},{$set:{remainingUnits:1,entitlementRevision:2}});
   try{

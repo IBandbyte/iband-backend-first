@@ -67,6 +67,11 @@ export function createGenerationQuoteReview({ preparation, readBalance, capabili
     return claim;
   }
 
+  function sealPlanning(scope, proposalDigest, expiresAt) {
+    const payload = Buffer.from(JSON.stringify({ expiresAt, proposalDigest })).toString('base64url');
+    return payload + '.' + mac(payload, scope).toString('hex');
+  }
+
   async function review(input) {
     const { actor, projectId, sessionBinding, preparation: draft, market, preference = 'balanced',
       manualModel = null, qualityPriority = null, reviewToken } = input;
@@ -142,6 +147,18 @@ export function createGenerationQuoteReview({ preparation, readBalance, capabili
       expiresAt: new Date(expiresAt).toISOString(),
     };
     const proposalDigest = hash(['generation-quote-v1', quote, balance]);
+    const planning = {
+      sceneId: prepared.selectedScene?.id, preparationDigest: prepared.preparationDigest,
+      source: prepared.source, reference: prepared.reference, provider: selected.provider, model: selected.model,
+      output: selected.expectedOutput, market: where, environment: selected.environment,
+      capabilityDigest: selected.capabilityDigest, tariffDigest: selected.tariffDigest,
+      creatorPriceDigest: selected.creatorPriceDigest, creditUnits: selected.creditUnits,
+      creatorEquivalentMicros: selected.creatorEquivalentMicros, estimatedProviderMicros: selected.providerCosts.estimatedMicros,
+      modeledProviderUpperMicros: selected.providerCosts.reviewedUpperMicros,
+    };
+    const planningDigest = hash(planning);
+    result.planningQuote = { ...planning, expiresAt: quote.expiresAt,
+      pin: sealPlanning(['budget-line', actor, projectId], planningDigest, expiresAt) };
     if (claim) {
       check(status === 'reviewable' && claim.proposalDigest === proposalDigest, 'QUOTE_CHANGED');
       return { ...result, status, options: ranked, quote, reviewed: true };
@@ -151,5 +168,30 @@ export function createGenerationQuoteReview({ preparation, readBalance, capabili
     return { ...result, status, options: ranked, quote, reviewToken: payload + '.' + mac(payload, scope).toString('hex') };
   }
 
-  return Object.freeze({ review });
+  async function inspectPlanningLine({ actor, projectId, sessionBinding, sceneId, evidence }) {
+    let claim;
+    try {
+      claim = verifyToken(evidence.pin, ['budget-line', actor, projectId], now().getTime());
+    } catch (error) {
+      return { status: error.message === 'QUOTE_EXPIRED' ? 'expired' : 'refresh-required' };
+    }
+    let fresh;
+    try {
+      fresh = await review({ ...evidence.request, actor, projectId, sessionBinding });
+    } catch {
+      return { status: 'preparation-changed' };
+    }
+    if (!fresh.planningQuote) return { status: fresh.status === 'no-qualified-tariff' ? 'unsupported' : 'preparation-changed' };
+    const { expiresAt, pin, ...planning } = fresh.planningQuote;
+    if (sceneId !== planning.sceneId || hash(planning) !== claim.proposalDigest) {
+      return { status: 'changed', current: { ...planning, expiresAt } };
+    }
+    if (claim.expiresAt <= now().getTime()) return { status: 'expired' };
+    return { status: 'current', quote: { ...planning, expiresAt: new Date(claim.expiresAt).toISOString() } };
+  }
+
+  return Object.freeze({ review, inspectPlanningLine, pricingEpoch: readTariffs,
+    sealBudget: (scope, forecastDigest, expiresAt) => sealPlanning(['budget-proposal', ...scope], forecastDigest, expiresAt),
+    readBudgetSeal: (scope, token) => verifyToken(token, ['budget-proposal', ...scope], now().getTime()),
+  });
 }

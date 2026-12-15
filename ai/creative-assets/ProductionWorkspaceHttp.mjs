@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {createPrivateFilmHttp} from './PrivateFilmHttp.mjs';
 const valid=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
-export function createProductionWorkspaceHttp({authenticate,authorize,cuts,selections,approvals,jobs,recovery,assets,versions,previewAsset,ingest,drafts,regeneration,preparation,failureReview,quoteReview,strict=false}){
+export function createProductionWorkspaceHttp({authenticate,authorize,cuts,selections,approvals,jobs,recovery,assets,versions,previewAsset,ingest,drafts,regeneration,preparation,failureReview,quoteReview,budget,strict=false}){
  const delivery=createPrivateFilmHttp({authenticate,recovery,authorize,strict});
  const operations={...(drafts?{saveDraft:i=>drafts.save(i),readDraft:i=>drafts.read(i)}:{}),registerAsset:i=>assets.register(i),readAsset:i=>assets.read(i),appendVersion:i=>versions.append(i),readVersion:i=>versions.read(i),saveCut:i=>cuts.save(i),readCut:i=>cuts.read(i),selectVersion:i=>selections.select(i),readSelection:i=>selections.read(i),readApproval:i=>approvals.read(i),renderStatus:i=>jobs.status(i),approveCut:i=>approvals.approve(i),withdrawApproval:i=>approvals.withdraw(i),render:i=>jobs.execute(i),recover:i=>recovery.recover(i)};
  const reviewOperations=regeneration?{
@@ -10,12 +10,21 @@ export function createProductionWorkspaceHttp({authenticate,authorize,cuts,selec
  }:{};
  if(preparation)reviewOperations.reviewGenerationPreparation=input=>preparation.prepare(input);
  if(failureReview)reviewOperations.reviewGenerationFailure=input=>failureReview.review(input);
- if(quoteReview)reviewOperations.reviewGenerationQuote=(input,req)=>{
+ function credentialBound(input,req){
   const credential=/^Bearer ([^\s]+)$/.exec(req.headers.authorization??'')?.[1];
   if(!credential)throw Error('QUOTE_SESSION_REQUIRED');
   const sessionBinding=createHash('sha256').update('media-quote-session-v1\0').update(credential).digest('hex');
-  return quoteReview.review({...input,sessionBinding});
- };
+  return {...input,sessionBinding};
+ }
+ if(quoteReview)reviewOperations.reviewGenerationQuote=(input,req)=>quoteReview.review(credentialBound(input,req));
+ if(budget){
+  reviewOperations.readProductionBudget=input=>{
+   if(Object.keys(input).length!==2)throw Error('BUDGET_READ_INVALID');
+   return budget.read(input);
+  };
+  reviewOperations.forecastProductionBudget=(input,req)=>budget.preview(credentialBound(input,req));
+  reviewOperations.approveProductionBudget=(input,req)=>budget.approve(credentialBound(input,req),async()=>await authenticate(req)===input.actor);
+ }
  Object.assign(operations,reviewOperations);
  return async(req,res)=>{
  res.setHeader('Cache-Control','private, no-store');res.setHeader('X-Content-Type-Options','nosniff');

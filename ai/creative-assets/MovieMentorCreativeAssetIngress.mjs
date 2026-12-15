@@ -29,10 +29,14 @@ export function prepareMovieMentorCreativeAssetIngress({app,connection,env=proce
    },
    authorize(ownerId,projectId){return studio?.authorizeCreativeAssetProject(ownerId,projectId);},
    readGenerationContext:(ownerId,projectId)=>studio?.readGenerationContext?.(ownerId,projectId),
-   generationEvidence:{...generationEvidence,async readBalance(ownerId){
+   generationEvidence:{...generationEvidence,budgetStore:{
+    read:(...args)=>studio?.productionBudgetStore?.read(...args),
+    approve:input=>studio?.productionBudgetStore?.approve(input),
+   },async readBalance(ownerId){
     const db=connection.db;
     if(connection.readyState!==1||!db)return null;
-    const observed=await observeMovieMentorEntitlement(db.collection(MOVIE_MENTOR_INFERENCE_ENTITLEMENT_COLLECTION),ownerId);
+    const observed=await observeMovieMentorEntitlement(db.collection(MOVIE_MENTOR_INFERENCE_ENTITLEMENT_COLLECTION),ownerId)
+     .catch(error=>{if(error.code===26)return null;throw error;});
     return connection.readyState===1&&connection.db===db?observed:null;
    }},
    onError(){console.error('[creative-assets] reconciliation suspended');},
