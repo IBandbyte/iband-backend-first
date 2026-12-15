@@ -12,7 +12,7 @@ import {createSelectionMongoStore} from './CreatorVersionSelectionMongoStore.mjs
 import {createCutApprovalMongoStore} from './CutApprovalMongoStore.mjs';
 import {createRenderJobMongoStore} from './RenderJobMongoStore.mjs';
 const specs={assets:[createCreativeAssetMongoStore,{ownerId:1,projectId:1,assetId:1}],versions:[createCreativeAssetVersionMongoStore,{ownerId:1,projectId:1,familyId:1,versionId:1}],cuts:[createFilmCutMongoStore,{ownerId:1,projectId:1,cutId:1}],selections:[createSelectionMongoStore,{ownerId:1,projectId:1,familyId:1}],approvals:[createCutApprovalMongoStore,{ownerId:1,projectId:1}],jobs:[createRenderJobMongoStore,{jobId:1}]};
-export async function createProductionMongoComposition({collections,root,authenticate,authorize,client,mediaLimits}){
+export async function createProductionMongoComposition({collections,root,authenticate,authorize,readGenerationContext,client,mediaLimits}){
  if(typeof authenticate!=='function'||typeof authorize!=='function')throw Error('PRODUCTION_AUTH_REQUIRED');
  if(typeof root!=='string'||!root.startsWith('/')||await realpath(root)!==resolve(root))throw Error('PRIVATE_ROOT_REQUIRED');
  const stat=await lstat(root);if(!stat.isDirectory()||(stat.mode&0o077)!==0)throw Error('PRIVATE_ROOT_REQUIRED');
@@ -27,5 +27,5 @@ export async function createProductionMongoComposition({collections,root,authent
  const probe=join(root,'.readiness-'+randomUUID());const f=await open(probe,'wx',0o600);try{await f.writeFile('ready');await f.sync();}finally{try{await f.close();}finally{await unlink(probe);}}
  const completeAtomic=createAtomicRenderCompletion({client,approvals:collections.approvals,jobs:collections.jobs});
  stores.jobs=Object.freeze({...stores.jobs,completeAtomic,reconcileCompletion:completeAtomic.reconcile});
- return createProductionComposition({stores,root,authenticate,authorize,strict:true,mediaLimits,referenceLookup:createMediaReferenceMongoLookup(collections)});
+ return createProductionComposition({stores,root,authenticate,authorize,readGenerationContext,strict:true,mediaLimits,referenceLookup:createMediaReferenceMongoLookup(collections)});
 }

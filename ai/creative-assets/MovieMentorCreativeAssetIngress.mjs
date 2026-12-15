@@ -26,6 +26,7 @@ export function prepareMovieMentorCreativeAssetIngress({app,connection,env=proce
     return token ? studio?.authenticateOwner(token) : null;
    },
    authorize(ownerId,projectId){return studio?.authorizeCreativeAssetProject(ownerId,projectId);},
+   readGenerationContext:(ownerId,projectId)=>studio?.readGenerationContext?.(ownerId,projectId),
    onError(){console.error('[creative-assets] reconciliation suspended');},
   }
  });

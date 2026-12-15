@@ -1,12 +1,13 @@
 import {createPrivateFilmHttp} from './PrivateFilmHttp.mjs';
 const valid=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
-export function createProductionWorkspaceHttp({authenticate,authorize,cuts,selections,approvals,jobs,recovery,assets,versions,previewAsset,ingest,drafts,regeneration,strict=false}){
+export function createProductionWorkspaceHttp({authenticate,authorize,cuts,selections,approvals,jobs,recovery,assets,versions,previewAsset,ingest,drafts,regeneration,preparation,strict=false}){
  const delivery=createPrivateFilmHttp({authenticate,recovery,authorize,strict});
  const operations={...(drafts?{saveDraft:i=>drafts.save(i),readDraft:i=>drafts.read(i)}:{}),registerAsset:i=>assets.register(i),readAsset:i=>assets.read(i),appendVersion:i=>versions.append(i),readVersion:i=>versions.read(i),saveCut:i=>cuts.save(i),readCut:i=>cuts.read(i),selectVersion:i=>selections.select(i),readSelection:i=>selections.read(i),readApproval:i=>approvals.read(i),renderStatus:i=>jobs.status(i),approveCut:i=>approvals.approve(i),withdrawApproval:i=>approvals.withdraw(i),render:i=>jobs.execute(i),recover:i=>recovery.recover(i)};
  const reviewOperations=regeneration?{
   analyzeRegeneration: input=>regeneration.analyze(input),
   checkRegenerationSource: input=>regeneration.checkSource(input),
  }:{};
+ if(preparation)reviewOperations.reviewGenerationPreparation=input=>preparation.prepare(input);
  Object.assign(operations,reviewOperations);
  return async(req,res)=>{
  res.setHeader('Cache-Control','private, no-store');res.setHeader('X-Content-Type-Options','nosniff');

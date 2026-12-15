@@ -238,6 +238,7 @@ export function ClerkProvider({children,publishableKey}){
  console.log('GREEN APPLICATION_STUDIO_CREATE_DISPATCH_AFTER_SAME_SESSION_AUTH_RECOMPOSITION');
  if(assets){
   await verifyCreativeAssetsInBrowser({page,browser,base,url,projectId:filmA,token,foreignToken:foreignBrowserToken,db,
+   mediaRoot:privateMedia?.root,
    setReviewSessionActive:active=>{remoteMode=active?'active':'revoked';},
    restart:async()=>{
     const idle=net.createConnection({host:'127.0.0.1',port:backendPort});
@@ -672,11 +673,71 @@ export function ClerkProvider({children,publishableKey}){
  if(assets&&process.env.STUDIO_REGENERATION_REVIEW_PHYSICAL==='true'){
   const workbench=page.getByRole('region',{name:'Creative assets'});
   const review=workbench.getByRole('region',{name:'Regeneration impact review'});
+  const prep=workbench.getByRole('region',{name:'Generation preparation'});
+  const generation=process.env.STUDIO_GENERATION_PREPARATION_PHYSICAL==='true';
   await workbench.getByLabel('Asset family').fill('family-a');
   await workbench.getByLabel('Asset version',{exact:true}).fill('version-a');
   await workbench.getByLabel('Timeline start ms').fill('1600');
   await workbench.getByRole('button',{name:'Add clip',exact:true}).click();
   await workbench.getByRole('button',{name:/version-a at 1600 ms/}).waitFor();
+  if(generation){
+   const checkpoint=async()=>({project:await db.collection('projects').findOne({_id:filmA}),
+    entitlement:await entitlements.findOne({principalId}),
+    reservations:await db.collection('movie_mentor_inference_spend_reservation').find({principalId}).sort({_id:1}).toArray(),
+    providerCalls:provider.providerRequests.length});
+   const before=await checkpoint();
+   await review.getByRole('button',{name:'Review regeneration impact'}).click();
+   await review.getByText('Selected source version: version-b',{exact:true}).waitFor();
+   const run=()=>prep.getByRole('button',{name:'Review preparation'}).click();
+   await run();
+   await prep.getByRole('button',{name:'Mark findings reviewed'}).waitFor();
+   const currentDecision=prep.getByLabel('Lighting saved creator decision',{exact:true});
+   const option=currentDecision.getByRole('option',{name:/semantic\.climax\.time.*dawn/});
+   const decisionId=await option.getAttribute('value');
+   assert.ok(decisionId);
+   const sceneId=before.project.state.scenes[0].id;
+   await prep.getByLabel('Saved scene',{exact:true}).selectOption(sceneId);
+   await prep.getByLabel('Creator intent',{exact:true}).fill('Hold the station reveal until the final shot');
+   await prep.getByLabel('Generation prompt',{exact:true}).fill('Preserve the unlit station sign.');
+   await prep.getByLabel('Story beat',{exact:true}).fill('Reveal why the station is closed');
+   await prep.getByLabel('Character identity',{exact:true}).fill('Station keeper');
+   await prep.getByLabel('Character reference family ID',{exact:true}).fill('family-a');
+   await prep.getByLabel('Character reference version',{exact:true}).fill('version-a');
+   await prep.getByLabel('Wardrobe',{exact:true}).fill('Keep the existing coat');
+   await prep.getByLabel('Props',{exact:true}).fill('Use the existing station sign');
+   await prep.getByLabel('Location',{exact:true}).fill('The saved station exterior');
+   await prep.getByLabel('Scene continuity',{exact:true}).fill('Keep the station closed');
+   await prep.getByLabel('Lighting',{exact:true}).fill('midnight');
+   await currentDecision.selectOption(decisionId);
+   await prep.getByLabel('Output kind',{exact:true}).selectOption('image');
+   await prep.getByLabel('Output width in pixels',{exact:true}).fill('1280');
+   await prep.getByLabel('Output height in pixels',{exact:true}).fill('720');
+   await prep.getByLabel('Output duration in milliseconds',{exact:true}).fill('');
+   await run();
+   await prep.getByText('Conflict: Lighting',{exact:true}).waitFor();
+   await prep.getByLabel('Lighting',{exact:true}).fill('dawn');
+   assert.equal(await prep.getByRole('button',{name:'Mark findings reviewed'}).count(),0);
+   await run();
+   await prep.getByText('Matched saved decisions: Lighting',{exact:true}).waitFor();
+   assert.equal(await prep.getByRole('list',{name:'Preparation findings'}).count(),0,
+    'Unexpected preparation findings: '+await prep.getByRole('list',{name:'Preparation findings'}).allTextContents());
+   await prep.getByText('No missing or conflicting structured requirements were detected.',{exact:true}).waitFor();
+   await prep.locator('p').and(prep.getByText(before.project.state.scenes[0].text,{exact:true})).waitFor();
+   assert.deepEqual(await checkpoint(),before);
+   const authHeaders={authorization:'Bearer '+token,'content-type':'application/json',origin};
+   const planning=await (await fetch(base+'/studio/owned-films',{method:'POST',headers:authHeaders,body:'{}'})).json();
+   const savedBrief=planning.films.find(item=>item.projectId===filmA).brief;
+   await prep.getByRole('button',{name:'Mark findings reviewed'}).click();
+   const refreshed=await (await fetch(base+'/studio/film-brief',{method:'POST',headers:authHeaders,
+    body:JSON.stringify({projectId:filmA,brief:savedBrief,expectedRevision:planning.revision})})).json();
+   assert.equal(refreshed.ok,true);
+   await prep.getByText('Preparation expired. Review it again using the current film and source.',{exact:true}).waitFor();
+   assert.equal(await prep.getByRole('button',{name:'Mark findings reviewed'}).count(),0);
+   await run();
+   await prep.getByText('Matched saved decisions: Lighting',{exact:true}).waitFor();
+   assert.deepEqual(await checkpoint(),before);
+   console.log('GREEN APPLICATION_GENERATION_PREPARATION_CANONICAL_DECISION_CONFLICT_CREATIVE_STALENESS_AND_NO_CHARGE');
+  }
   const endpoint=base+'/production/'+filmA+'/analyzeRegeneration';
   let release;
   let received;
@@ -701,9 +762,15 @@ export function ClerkProvider({children,publishableKey}){
    release();
    assert.equal(await workbench.getByRole('button',{name:/version-a at 1600 ms/}).count(),0);
    assert.equal(await review.getByText(/Selected source version:/).count(),0);
+   if(generation)assert.equal(await prep.getByLabel('Generation prompt',{exact:true}).inputValue(),'');
    await openFilm(page,filmA);
    await workbench.getByRole('button',{name:/version-a at 1600 ms/}).waitFor();
    assert.equal(await review.getByText(/Selected source version:/).count(),0);
+   if(generation){
+    assert.equal(await prep.getByLabel('Generation prompt',{exact:true}).inputValue(),'Preserve the unlit station sign.');
+    assert.equal(await prep.getByRole('button',{name:'Mark findings reviewed'}).count(),0);
+    console.log('GREEN APPLICATION_GENERATION_PREPARATION_PROJECT_SWITCH_PRESERVES_ONLY_SAME_FILM_UNSAVED_DRAFT');
+   }
    await review.getByRole('button',{name:'Review regeneration impact'}).click();
    await review.getByText('Selected source version: version-b',{exact:true}).waitFor();
    console.log('GREEN APPLICATION_REGENERATION_REVIEW_PROJECT_SWITCH_FENCES_LATE_RESULT_AND_RESTORES_LOCAL_DRAFT');
