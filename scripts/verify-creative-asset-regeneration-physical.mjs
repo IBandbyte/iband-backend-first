@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {execFileSync, spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {once} from 'node:events';
-import {mkdtemp, readdir, readFile, rm} from 'node:fs/promises';
+import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import net from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -149,6 +149,27 @@ try{
  assert.equal(escaped,0);
  console.log('GREEN REGENERATION_PHYSICAL_AUTHORIZED_IMPACT_BOUND_AND_ZERO_WRITES_OR_PROVIDER_SENDS');
 
+ const sourceRequest={...request,expectedAnalysisDigest:analysis.analysisDigest};
+ const source=await ok('checkRegenerationSource',sourceRequest);
+ assert.deepEqual(source,{projectId:film,analysisDigest:analysis.analysisDigest,versionDigest:chosen.digest,
+  sourceVerified:true,generationAuthorized:false,pricing:'unverified'});
+ assert.equal((await post('checkRegenerationSource',{...sourceRequest,expectedAnalysisDigest:'0'.repeat(64)})).status,409);
+ assert.equal((await post('checkRegenerationSource',{...sourceRequest,provider:'synthetic-provider'})).status,409);
+ assert.equal((await post('checkRegenerationSource',sourceRequest,{actor:stranger})).status,403);
+ const asset=await ok('readAsset',{assetId:chosen.assetId});
+ const privatePath=join(media,owner,film,asset.kind,asset.objectId);
+ const original=await readFile(privatePath);
+ const changed=Buffer.from(original);
+ changed[changed.length-1]^=1;
+ try{
+  await writeFile(privatePath,changed);
+  assert.equal((await post('checkRegenerationSource',sourceRequest)).status,409);
+ }finally{await writeFile(privatePath,original);}
+ assert.deepEqual(await snapshotMedia(media),beforeMedia);
+ assert.deepEqual(await snapshotDb(),beforeDb);
+ assert.equal(escaped,0);
+ console.log('GREEN REGENERATION_PHYSICAL_SOURCE_CHECK_REJECTS_SUBSTITUTION_AND_CHANGED_BYTES');
+
  versionReadBarrier=()=>ok('selectVersion',{familyId:family,versionId:anotherVersion,expectedRevision:1});
  assert.equal((await post('analyzeRegeneration',request)).status,409);
  assert.equal((await ok('readSelection',{familyId:family})).versionId,anotherVersion);
@@ -160,11 +181,36 @@ try{
  assert.equal(afterWithdrawal.approval.cutId,null);
  assert.deepEqual(afterWithdrawal.approval.sourceSegments,[]);
  assert.notEqual(afterWithdrawal.analysisDigest,analysis.analysisDigest);
+ assert.equal((await post('checkRegenerationSource',{...current,expectedApprovalRevision:2,
+  expectedAnalysisDigest:analysis.analysisDigest})).status,409);
  console.log('GREEN REGENERATION_PHYSICAL_STALE_SELECTION_AND_CONCURRENT_APPROVAL_WITHDRAWAL_DENIED');
+
+ const assets=collections[CREATIVE_ASSET_COLLECTIONS.assets];
+ const findAsset=assets.findOne.bind(assets);
+ let sourceReads=0;
+ assets.findOne=async(...args)=>{
+  const row=await findAsset(...args);
+  if(args[0]?.assetId===chosen.assetId&&++sourceReads===2){
+   await ok('approveCut',{cutId:cut.cutId,cutDigest:cut.cutDigest,expectedRevision:2});
+  }
+  return row;
+ };
+ assert.equal((await post('checkRegenerationSource',{...current,expectedApprovalRevision:2,
+  expectedAnalysisDigest:afterWithdrawal.analysisDigest})).status,409);
+ assert.equal(sourceReads,2);
+ assets.findOne=findAsset;
+ const approvedAgain=await ok('analyzeRegeneration',{...current,expectedApprovalRevision:3});
+ assert.equal(approvedAgain.approval.cutDigest,cut.cutDigest);
+ console.log('GREEN REGENERATION_PHYSICAL_SOURCE_CHECK_REVALIDATES_APPROVAL_AFTER_STORAGE_READ');
 
  let requestAuths=0;
  beforeResultAuthentication=()=>{if(++requestAuths===2)sessionActive=false;};
- assert.equal((await post('analyzeRegeneration',{...current,expectedApprovalRevision:2})).status,403);
+ assert.equal((await post('analyzeRegeneration',{...current,expectedApprovalRevision:3})).status,403);
+ assert.equal(requestAuths,2);
+ requestAuths=0;
+ sessionActive=true;
+ assert.equal((await post('checkRegenerationSource',{...current,expectedApprovalRevision:3,
+  expectedAnalysisDigest:approvedAgain.analysisDigest})).status,403);
  assert.equal(requestAuths,2);
  assert.equal(escaped,0);
  assert.deepEqual(await snapshotMedia(media),beforeMedia);

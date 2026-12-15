@@ -14,8 +14,8 @@ function requireAnalysis(condition, code) {
   if (!condition) throw new Error(code);
 }
 
-export function createRegenerationAnalysis({ authorize, selections, versions, approvals }) {
-  async function analyze(input) {
+export function createRegenerationAnalysis({ authorize, selections, versions, approvals, verifySource }) {
+  async function analyze(input, expectedAnalysisDigest = null) {
     const { actor, projectId, familyId, baseVersionId, expectedSelectionRevision, expectedApprovalRevision } = input;
     requireAnalysis(Object.keys(input).every(key => inputKeys.has(key)) &&
       [actor, projectId, familyId, baseVersionId].every(validId) &&
@@ -57,10 +57,6 @@ export function createRegenerationAnalysis({ authorize, selections, versions, ap
       }
     }
 
-    // Recheck mutable pointers in reverse order. This view confers no authority for any later write.
-    requireAnalysis(same(approval, await approvals.read(project), approvalKeys), 'REGENERATION_APPROVAL_CHANGED');
-    requireAnalysis(same(selection, await selections.read(family), selectionKeys), 'REGENERATION_SELECTION_CHANGED');
-
     const analysis = {
       scope: 'selected-source-and-active-approved-cut',
       projectId,
@@ -74,8 +70,24 @@ export function createRegenerationAnalysis({ authorize, selections, versions, ap
     };
     const analysisDigest = createHash('sha256').update('movie-mentor-regeneration-impact-v1\n')
       .update(JSON.stringify({ ownerId: actor, ...analysis })).digest('hex');
+    if (expectedAnalysisDigest !== null) {
+      requireAnalysis(analysisDigest === expectedAnalysisDigest, 'REGENERATION_REVIEW_CHANGED');
+      requireAnalysis(await verifySource({ ...project, version }) === true, 'REGENERATION_SOURCE_UNVERIFIED');
+    }
+
+    // Recheck mutable pointers after any physical verification. The result confers no authority for a later write.
+    requireAnalysis(same(approval, await approvals.read(project), approvalKeys), 'REGENERATION_APPROVAL_CHANGED');
+    requireAnalysis(same(selection, await selections.read(family), selectionKeys), 'REGENERATION_SELECTION_CHANGED');
     return { ...analysis, analysisDigest };
   }
 
-  return Object.freeze({ analyze });
+  async function checkSource({ expectedAnalysisDigest, ...input }) {
+    requireAnalysis(validDigest(expectedAnalysisDigest), 'REGENERATION_REVIEW_REQUIRED');
+    const impact = await analyze(input, expectedAnalysisDigest);
+    return { projectId: impact.projectId, analysisDigest: impact.analysisDigest,
+      versionDigest: impact.source.versionDigest, sourceVerified: true,
+      generationAuthorized: impact.generationAuthorized, pricing: impact.pricing };
+  }
+
+  return Object.freeze({ analyze: input => analyze(input), checkSource });
 }

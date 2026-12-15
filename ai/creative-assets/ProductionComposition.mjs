@@ -28,7 +28,12 @@ export function createProductionComposition({stores,root,authorize,authenticate,
  const cuts=createFilmCutAuthority({versions:versionReader,store:stores.cuts,authorize});
  const drafts=stores.drafts?createDraftAuthority({store:stores.drafts,authorize,cuts,versions:versionReader}):undefined;
  const approvals=createCutApprovalAuthority({cuts,store:stores.approvals,authorize});
- const regeneration=createRegenerationAnalysis({authorize,selections,versions,approvals});
+ const regeneration=createRegenerationAnalysis({authorize,selections,versions,approvals,async verifySource({actor,projectId,version}){
+  const asset=await assets.read({actor,projectId,assetId:version.assetId});
+  if(asset.digest!==version.assetDigest)return false;
+  const receipt=await media.verifyImmutableObject({actor,projectId,receipt:asset});
+  return receipt.bytes===asset.bytes&&receipt.sha256===asset.sha256;
+ }});
  const readVerifiedBytes=({actor,projectId,asset})=>media.read({actor,projectId,receipt:asset});
  const deps={assets,versions:versionReader,approvals,readVerifiedBytes};
  const inspection=createPhysicalMediaInspection(deps),plans=createApprovedRenderPlan({...deps,inspection});

@@ -238,6 +238,7 @@ export function ClerkProvider({children,publishableKey}){
  console.log('GREEN APPLICATION_STUDIO_CREATE_DISPATCH_AFTER_SAME_SESSION_AUTH_RECOMPOSITION');
  if(assets){
   await verifyCreativeAssetsInBrowser({page,browser,base,url,projectId:filmA,token,foreignToken:foreignBrowserToken,db,
+   setReviewSessionActive:active=>{remoteMode=active?'active':'revoked';},
    restart:async()=>{
     const idle=net.createConnection({host:'127.0.0.1',port:backendPort});
     try{
@@ -668,6 +669,46 @@ export function ClerkProvider({children,publishableKey}){
   await tab.waitForFunction(id=>document.querySelector('[aria-label="Selected film identity"]')?.textContent===id,film);
   await tab.getByRole('button',{name:'Request editing'}).waitFor();
  };
+ if(assets&&process.env.STUDIO_REGENERATION_REVIEW_PHYSICAL==='true'){
+  const workbench=page.getByRole('region',{name:'Creative assets'});
+  const review=workbench.getByRole('region',{name:'Regeneration impact review'});
+  await workbench.getByLabel('Asset family').fill('family-a');
+  await workbench.getByLabel('Asset version',{exact:true}).fill('version-a');
+  await workbench.getByLabel('Timeline start ms').fill('1600');
+  await workbench.getByRole('button',{name:'Add clip',exact:true}).click();
+  await workbench.getByRole('button',{name:/version-a at 1600 ms/}).waitFor();
+  const endpoint=base+'/production/'+filmA+'/analyzeRegeneration';
+  let release;
+  let received;
+  const delayed=new Promise(resolve=>{release=resolve;});
+  const serverResponded=new Promise(resolve=>{received=resolve;});
+  await page.route(endpoint,async route=>{
+   if(route.request().method()!=='POST')return route.continue();
+   const response=await route.fetch();
+   received(response.status());
+   await delayed;
+   await route.fulfill({response}).catch(()=>{});
+  });
+  try{
+   await review.getByRole('button',{name:'Review regeneration impact'}).click();
+   let timeout;
+   try{
+    assert.equal(await Promise.race([serverResponded,new Promise((_,reject)=>{
+     timeout=setTimeout(()=>reject(new Error('review did not reach the previous film')),4000);
+    })]),200);
+   }finally{clearTimeout(timeout);}
+   await openFilm(page,filmB);
+   release();
+   assert.equal(await workbench.getByRole('button',{name:/version-a at 1600 ms/}).count(),0);
+   assert.equal(await review.getByText(/Selected source version:/).count(),0);
+   await openFilm(page,filmA);
+   await workbench.getByRole('button',{name:/version-a at 1600 ms/}).waitFor();
+   assert.equal(await review.getByText(/Selected source version:/).count(),0);
+   await review.getByRole('button',{name:'Review regeneration impact'}).click();
+   await review.getByText('Selected source version: version-b',{exact:true}).waitFor();
+   console.log('GREEN APPLICATION_REGENERATION_REVIEW_PROJECT_SWITCH_FENCES_LATE_RESULT_AND_RESTORES_LOCAL_DRAFT');
+  }finally{release();await page.unroute(endpoint);}
+ }
  await openFilm(page,filmB);
  if(!await briefInput.isVisible())await page.getByText('Film brief and guided prompts',{exact:true}).click();
  const secondBrief='A coastal radio station tracks a missing ship';

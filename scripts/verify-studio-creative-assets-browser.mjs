@@ -45,10 +45,75 @@ const action=async(root,label)=>{
   .catch(async error=>{throw Error(label+': '+await root.getByRole('status').textContent(),{cause:error});});
 };
 
+async function verifyRegenerationReview({root,api,ownerCredential,foreignCredential,db,projectId,approval,setReviewSessionActive}){
+ const review=root.getByRole('region',{name:'Regeneration impact review'});
+ const refresh=()=>review.getByRole('button',{name:'Review regeneration impact'}).click();
+ const owner=await ownerCredential();
+ const authorizations=db.collection(CREATIVE_ASSET_COLLECTIONS.approvals);
+ const snapshot=async()=>Object.fromEntries(await Promise.all(Object.entries(CREATIVE_ASSET_COLLECTIONS).map(async([kind,name])=>
+  [kind,await db.collection(name).find({projectId}).sort({_id:1}).toArray()])));
+ const contents=async version=>review.getByText('Selected source version: '+version,{exact:true}).waitFor();
+ // Leave a real unsaved edit in the timeline while reading and refreshing the review.
+ await root.getByLabel('Asset version',{exact:true}).fill('version-a');
+ await root.getByLabel('Timeline start ms').fill('1200');
+ await action(root,'Add clip');
+ const edit=root.getByRole('button',{name:/version-a at 1200 ms/});
+ const before=await snapshot();
+ await review.waitFor({timeout:3000});
+ await refresh();
+ await contents('version-a');
+ await review.getByRole('list',{name:'Affected approved segments'}).getByText(/version-a/).waitFor();
+ await review.getByRole('list',{name:'Other family versions in the approved cut'}).getByText(/version-b/).waitFor();
+ await review.getByText('Pricing is unverified. Generation is disabled.').waitFor();
+ assert.equal(await review.getByRole('button').count(),1);
+ assert.deepEqual(await snapshot(),before);
+ const denied=await api('analyzeRegeneration',await foreignCredential(),{
+  familyId:'family-a',baseVersionId:'version-a',expectedSelectionRevision:1,expectedApprovalRevision:approval.revision
+ });
+ assert.equal(denied.status,403);
+
+ // Change the selection and approval through a second independent HTTP caller.
+ assert.equal((await api('selectVersion',owner,{familyId:'family-a',versionId:'version-b',expectedRevision:1})).status,200);
+ await review.getByText('Review expired. Review again using the current selection and approval.').waitFor();
+ assert.equal(await review.getByText('Selected source version: version-a',{exact:true}).count(),0);
+ await refresh();
+ await contents('version-b');
+ assert.equal((await api('withdrawApproval',owner,{expectedRevision:approval.revision})).status,200);
+ await review.getByText('Review expired. Review again using the current selection and approval.').waitFor();
+ await refresh();
+ await contents('version-b');
+ await review.getByText('There is no active approved cut.').waitFor();
+ await edit.waitFor();
+ const after=await snapshot();
+ for(const kind of ['assets','versions','cuts','jobs','drafts'])assert.deepEqual(after[kind],before[kind]);
+ console.log('GREEN APPLICATION_REGENERATION_REVIEW_OWNER_SCOPE_RESELECTION_WITHDRAWAL_AND_UNSAVED_EDIT');
+
+ setReviewSessionActive(false);
+ try{
+  await review.getByText('Sign in with access to this film, then review again.').waitFor();
+  assert.equal(await review.getByText('Selected source version: version-b',{exact:true}).count(),0);
+  await edit.waitFor();
+ }finally{setReviewSessionActive(true);}
+ await refresh();
+ await contents('version-b');
+ console.log('GREEN APPLICATION_REGENERATION_REVIEW_REMOTE_SESSION_DENIAL_AND_RECOVERY');
+
+ await root.getByLabel('Asset version',{exact:true}).fill('version-a');
+ assert.equal(await review.getByText('Selected source version: version-b',{exact:true}).count(),0);
+ await action(root,'Restore saved draft');
+ assert.equal((await api('approveCut',owner,{cutId:approval.cutId,cutDigest:approval.cutDigest,
+  expectedRevision:approval.revision+1})).status,200);
+ await action(root,'Refresh approval');
+ await action(root,'Refresh selection');
+ const current=await authorizations.findOne({projectId});
+ assert.equal(current.revision,approval.revision+2);
+ return current;
+}
+
 export async function verifyCreativeAssetsInBrowser({
  page,browser,base,url,projectId,token,foreignToken,db,restart,
  ownerCredential=()=>token,foreignCredential=()=>foreignToken,withFreshOwner,
- signOutFresh=fresh=>fresh.getByRole('button',{name:'Sign out test session'}).click(),witness='controlled'
+ signOutFresh=fresh=>fresh.getByRole('button',{name:'Sign out test session'}).click(),witness='controlled',setReviewSessionActive
 }){
  const root=workbench(page);
  const access=(path,credential,init={})=>fetch(base+path,{...init,headers:{
@@ -129,19 +194,29 @@ export async function verifyCreativeAssetsInBrowser({
    console.log('GREEN APPLICATION_CREATIVE_DRAFT_LOST_ACK_READBACK_AND_CONFLICT_PRESERVED');
   }finally{await page.unroute(endpoint);}
  }else await action(root,'Save unfinished draft');
+ const regeneration=witness==='controlled'&&process.env.STUDIO_REGENERATION_REVIEW_PHYSICAL==='true';
+ if(regeneration){
+  await root.getByLabel('New asset ID').fill('asset-b');
+  await root.getByLabel('Asset version',{exact:true}).fill('version-b');
+  await root.getByLabel('Parent asset version').fill('version-a');
+  await action(root,'Import media and register version');
+  await root.getByLabel('Timeline start ms').fill('480');
+  await action(root,'Add clip');
+ }
  await root.getByLabel('New or existing cut ID').fill('cut-a');
  await action(root,'Save cut');
  assert.equal(await db.collection(CREATIVE_ASSET_COLLECTIONS.approvals).countDocuments({projectId}),0);
  await action(root,'Approve saved cut');
- const first=await db.collection(CREATIVE_ASSET_COLLECTIONS.approvals).findOne({projectId});
+ let first=await db.collection(CREATIVE_ASSET_COLLECTIONS.approvals).findOne({projectId});
  assert.equal(first.revision,1);
  assert.equal((await api('approveCut',await foreignCredential(),{cutId:'cut-a',expectedRevision:1})).status,403);
  const stale=await api('withdrawApproval',await ownerCredential(),{expectedRevision:0});
  assert.equal(stale.ok,false);
  assert.deepEqual(await db.collection(CREATIVE_ASSET_COLLECTIONS.approvals).findOne({projectId}),first);
+ if(regeneration)first=await verifyRegenerationReview({root,api,ownerCredential,foreignCredential,db,projectId,approval:first,setReviewSessionActive});
  await action(root,'Render approved cut');
  await action(root,'Private preview');
- const privatePath='/private-film/preview/'+projectId+'/cut-a?digest='+first.cutDigest+'&revision=1';
+ const privatePath='/private-film/preview/'+projectId+'/cut-a?digest='+first.cutDigest+'&revision='+first.revision;
  assert.equal((await access(privatePath,await foreignCredential())).status,404);
  const film=await access(privatePath,await ownerCredential());
  assert.equal(film.status,200);
@@ -161,9 +236,16 @@ export async function verifyCreativeAssetsInBrowser({
   await action(recovered,'Private preview');
   await action(recovered,'Withdraw approval');
   assert.equal((await access(privatePath,await ownerCredential())).status,404);
+  if(regeneration){
+   const review=recovered.getByRole('region',{name:'Regeneration impact review'});
+   await recovered.getByLabel('Asset family').fill('family-a');
+   await review.getByRole('button',{name:'Review regeneration impact'}).click();
+   await review.getByText('Selected source version: version-b',{exact:true}).waitFor();
+  }
   await signOutFresh(fresh);
   await fresh.getByRole('status',{name:'Studio authority locked'}).waitFor();
   assert.equal(await recovered.count(),0);
+  if(regeneration)console.log('GREEN APPLICATION_REGENERATION_REVIEW_SIGNOUT_CLEARS_PRIVATE_RESULTS');
  }
  if(withFreshOwner){
   await withFreshOwner(verifyRestored);
