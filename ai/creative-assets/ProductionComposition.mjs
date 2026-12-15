@@ -8,6 +8,7 @@ import {createCreativeAssetVersionAuthority} from './CreativeAssetVersionAuthori
 import {createCreatorVersionSelection} from './CreatorVersionSelection.mjs';
 import {createFilmCutAuthority} from './FilmCutAuthority.mjs';
 import {createCutApprovalAuthority} from './CutApprovalAuthority.mjs';
+import {createRegenerationAnalysis} from './RegenerationAnalysis.mjs';
 import {createImmutableMediaStore} from './ImmutableMediaStore.mjs';
 import {createPhysicalMediaInspection,createApprovedRenderPlan} from './PhysicalMediaInspection.mjs';
 import {createLocalFilmRenderer} from './LocalFilmRenderer.mjs';
@@ -27,6 +28,7 @@ export function createProductionComposition({stores,root,authorize,authenticate,
  const cuts=createFilmCutAuthority({versions:versionReader,store:stores.cuts,authorize});
  const drafts=stores.drafts?createDraftAuthority({store:stores.drafts,authorize,cuts,versions:versionReader}):undefined;
  const approvals=createCutApprovalAuthority({cuts,store:stores.approvals,authorize});
+ const regeneration=createRegenerationAnalysis({authorize,selections,versions,approvals});
  const readVerifiedBytes=({actor,projectId,asset})=>media.read({actor,projectId,receipt:asset});
  const deps={assets,versions:versionReader,approvals,readVerifiedBytes};
  const inspection=createPhysicalMediaInspection(deps),plans=createApprovedRenderPlan({...deps,inspection});
@@ -35,6 +37,6 @@ export function createProductionComposition({stores,root,authorize,authenticate,
  const recovery=createRenderRecoveryAuthority({store:stores.jobs,media,approvals,authorize,durabilityRequired:true});
  const reconciler=stores.jobs.listExpired&&stores.jobs.expireLeaseDatabase?createRenderReconciler({store:stores.jobs}):undefined;
  const previewAsset=async({actor,projectId,familyId,versionId})=>{const version=await versions.read({actor,projectId,familyId,versionId});const asset=await assets.read({actor,projectId,assetId:version.assetId});if(asset.digest!==version.assetDigest||asset.bytes>8388608)throw Error("PREVIEW_DENIED");const bytes=await media.read({actor,projectId,receipt:asset});if(bytes.length!==asset.bytes||await authorize(actor,projectId)!==true)throw Error("PREVIEW_DENIED");return bytes;};
- const http=createProductionWorkspaceHttp({previewAsset,authenticate,authorize,cuts,selections,approvals,jobs,recovery,assets,versions,drafts,strict,ingest:createMediaIngestion({media})});
+ const http=createProductionWorkspaceHttp({previewAsset,authenticate,authorize,cuts,selections,approvals,jobs,recovery,assets,versions,drafts,regeneration,strict,ingest:createMediaIngestion({media})});
  return Object.freeze({media,auditStorage:createMediaStorageAudit({root,authorize,referenceLookup}),assets,versions,selections,cuts,approvals,jobs,recovery,drafts,reconciler,createScheduler:reconciler?options=>createReconciliationScheduler({...options,reconciler}):undefined,http});
 }

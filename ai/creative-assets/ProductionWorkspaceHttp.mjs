@@ -1,8 +1,9 @@
 import {createPrivateFilmHttp} from './PrivateFilmHttp.mjs';
 const valid=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
-export function createProductionWorkspaceHttp({authenticate,authorize,cuts,selections,approvals,jobs,recovery,assets,versions,previewAsset,ingest,drafts,strict=false}){
+export function createProductionWorkspaceHttp({authenticate,authorize,cuts,selections,approvals,jobs,recovery,assets,versions,previewAsset,ingest,drafts,regeneration,strict=false}){
  const delivery=createPrivateFilmHttp({authenticate,recovery,authorize,strict});
  const operations={...(drafts?{saveDraft:i=>drafts.save(i),readDraft:i=>drafts.read(i)}:{}),registerAsset:i=>assets.register(i),readAsset:i=>assets.read(i),appendVersion:i=>versions.append(i),readVersion:i=>versions.read(i),saveCut:i=>cuts.save(i),readCut:i=>cuts.read(i),selectVersion:i=>selections.select(i),readSelection:i=>selections.read(i),readApproval:i=>approvals.read(i),renderStatus:i=>jobs.status(i),approveCut:i=>approvals.approve(i),withdrawApproval:i=>approvals.withdraw(i),render:i=>jobs.execute(i),recover:i=>recovery.recover(i)};
+ if(regeneration)operations.analyzeRegeneration=input=>regeneration.analyze(input);
  return async(req,res)=>{
  res.setHeader('Cache-Control','private, no-store');res.setHeader('X-Content-Type-Options','nosniff');
  const send=(status,data)=>{res.statusCode=status;res.setHeader('Content-Type','application/json');res.end(JSON.stringify(data));};
@@ -29,6 +30,7 @@ export function createProductionWorkspaceHttp({authenticate,authorize,cuts,selec
  let body;try{body=JSON.parse(Buffer.concat(chunks).toString());}catch{return send(400,{error:'INVALID_JSON'});}
  if(!body||typeof body!=='object'||Array.isArray(body)||['actor','ownerId','projectId'].some(k=>Object.hasOwn(body,k)))return send(400,{error:'INVALID_SCOPE'});
  const result=await operations[m[2]]({...body,actor,projectId:m[1]});
+ if(m[2]==='analyzeRegeneration'&&(await authenticate(req)!==actor||await authorize(actor,m[1])!==true))return send(403,{error:'ACCESS_DENIED'});
  // Never expose internal worker claim tokens or storage receipts.
  if(['render','recover','renderStatus'].includes(m[2]))return send(200,{jobId:result.jobId,state:result.state,cutId:result.cutId,cutDigest:result.cutDigest,approvalRevision:result.approvalRevision});
  return send(200,result??null);
