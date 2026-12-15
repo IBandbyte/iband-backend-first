@@ -8,6 +8,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import express from 'express';
 import mongoose from 'mongoose';
+import {createMediaProviderCapabilityRegistry} from '../ai/creative-assets/MediaProviderCapabilityRegistry.mjs';
+import {mediaAttemptEvidenceDigest} from '../ai/creative-assets/GenerationFailureReview.mjs';
 import {CREATIVE_ASSET_COLLECTIONS,prepareMovieMentorCreativeAssetIngress} from '../ai/creative-assets/MovieMentorCreativeAssetIngress.mjs';
 import {prepareCreativeAssetBrowserCollections} from './verify-studio-creative-assets-browser.mjs';
 
@@ -51,6 +53,30 @@ try{
  }
  const db=client.db();
  await prepareCreativeAssetBrowserCollections(db);
+ const diagnosis=process.env.STUDIO_GENERATION_DIAGNOSIS_PHYSICAL==='true';
+ const attempts=db.collection('synthetic_media_attempts');
+ const provider='synthetic-media-provider';
+ const model='synthetic-qualified-model';
+ const profile={kind:'image',width:640,height:480,durationMs:null,referenceKinds:[null,'video']};
+ const now=()=>new Date('2030-03-01T00:00:00.000Z');
+ const documentation={source:'fixture://reviewed-documentation/v1',digest:'a'.repeat(64),
+  verifiedAt:'2030-01-01T00:00:00.000Z',expiresAt:'2031-01-01T00:00:00.000Z',profiles:[profile]};
+ const qualification={...documentation,source:'fixture://local-physical-evidence/v1',digest:'b'.repeat(64),
+  documentationDigest:documentation.digest,qualities:['reference-fidelity']};
+ const entry={provider,model,environment:'synthetic',closedScope:true,documentation};
+ const capabilities=diagnosis?createMediaProviderCapabilityRegistry({now,records:[
+  {...entry,qualification},
+  {...entry,model:'synthetic-documented-model'},
+  {...entry,model:'synthetic-unbounded-scope-model',closedScope:false},
+  {...entry,model:'synthetic-stale-model',documentation:{...documentation,expiresAt:'2030-02-01T00:00:00.000Z'}},
+  {...entry,model:'synthetic-expired-qualification',qualification:{...qualification,expiresAt:'2030-02-01T00:00:00.000Z'}},
+ ]}):undefined;
+ if(diagnosis){
+  await attempts.createIndex({attemptId:1},{unique:true});
+  assert.throws(()=>createMediaProviderCapabilityRegistry({records:[entry,entry]}),/MEDIA_MODEL_DUPLICATE/);
+  assert.throws(()=>createMediaProviderCapabilityRegistry({records:[{...entry,
+   qualification:{...qualification,documentationDigest:'c'.repeat(64)}}]}),/MEDIA_QUALIFICATION_BINDING_INVALID/);
+ }
  let versionReadBarrier,beforeResultAuthentication,sessionActive=true;
  const collections=Object.fromEntries(Object.values(CREATIVE_ASSET_COLLECTIONS).map(name=>[name,db.collection(name)]));
  // Use real Mongo reads and writes. This hook only schedules a physical concurrent request.
@@ -66,11 +92,18 @@ try{
  const boundDb={collection:name=>collections[name]};
  const app=express();
  binding=prepareMovieMentorCreativeAssetIngress({app,connection:{readyState:1,db:boundDb,getClient:()=>client},
+  generationEvidence:diagnosis?{capabilities,readAttempt:({attemptId})=>attempts.findOne({attemptId})}:undefined,
   env:{MOVIE_MENTOR_CREATIVE_ASSETS_ENABLED:'true',MOVIE_MENTOR_CREATIVE_MEDIA_ROOT:media}});
  await binding.start({async authenticateOwner(syntheticIdentity){
   if(beforeResultAuthentication)await beforeResultAuthentication();
   return sessionActive&&[owner,stranger].includes(syntheticIdentity)?syntheticIdentity:null;
- },authorizeCreativeAssetProject(actor,project){return actor===owner&&project===film;}});
+ },authorizeCreativeAssetProject(actor,project){return actor===owner&&project===film;},
+ readGenerationContext(actor,project){return actor===owner&&project===film?{
+  stamp:['synthetic-film-revision-1'],brief:'Synthetic film brief',script:'',approvals:[],
+  scenes:[{id:'scene-1',text:'Synthetic scene at dawn'}],creatorTruth:[{key:'creatorDecision.semantic.scene.light',
+   decisionKey:'semantic.scene.light',decisionId:'saved-lighting',value:'dawn',current:true,
+   authority:'creator',confidenceSource:'creator-confirmed'}],
+ }:null;}});
  server=app.listen(0,'127.0.0.1');
  await once(server,'listening');
  const base='http://127.0.0.1:'+server.address().port;
@@ -169,6 +202,86 @@ try{
  assert.deepEqual(await snapshotDb(),beforeDb);
  assert.equal(escaped,0);
  console.log('GREEN REGENERATION_PHYSICAL_SOURCE_CHECK_REJECTS_SUBSTITUTION_AND_CHANGED_BYTES');
+
+ if(diagnosis){
+  const draft={intent:'Synthetic intent',prompt:'Synthetic original prompt',sceneId:'scene-1',reference:null,
+   requirements:{story:{value:'Synthetic beat',notApplicable:false,decisionId:''},
+    lighting:{value:'midnight',notApplicable:false,decisionId:'saved-lighting'},
+    ...Object.fromEntries(['character','wardrobe','props','location','sceneContinuity']
+      .map(key=>[key,{value:'',notApplicable:true,decisionId:''}]))},
+   output:{kind:'image',width:640,height:480,durationMs:null}};
+  const prepare=async()=>({...{impact:sourceRequest,draft},expectedPreparationDigest:
+   (await ok('reviewGenerationPreparation',{impact:sourceRequest,draft})).preparationDigest});
+  const preparation=await prepare();
+  const input={preparation,attemptId:null,observation:null,model:{provider,model},qualityPriority:'reference-fidelity'};
+  const binding={domain:'movie-mentor-media-generation-attempt-v1',ownerId:owner,projectId:film,
+   preparationDigest:preparation.expectedPreparationDigest,provider,model,environment:'synthetic',receiptDigest:'c'.repeat(64)};
+  const records=[
+   {...binding,attemptId:'technical',execution:'terminal-technical-failure',failureCode:'service-unavailable',billing:'recorded'},
+   {...binding,attemptId:'uncertain-execution',execution:'unknown',failureCode:null,billing:'recorded'},
+   {...binding,attemptId:'uncertain-billing',execution:'terminal-result',failureCode:null,billing:'unknown'},
+   {...binding,attemptId:'technical-uncertain-billing',execution:'terminal-technical-failure',failureCode:'execution-error',billing:'unknown'},
+   {...binding,attemptId:'wrong-project',projectId:'another-film',execution:'unknown',failureCode:null,billing:'unknown'},
+   {...binding,attemptId:'wrong-digest',preparationDigest:'0'.repeat(64),execution:'unknown',failureCode:null,billing:'unknown'},
+   {...binding,attemptId:'tampered',execution:'unknown',failureCode:null,billing:'unknown'},
+  ].map(row=>({...row,evidenceDigest:mediaAttemptEvidenceDigest(row)}));
+  records.at(-1).billing='recorded';
+  await attempts.insertMany(records);
+  const immutable=await attempts.find().sort({_id:1}).toArray();
+  const review=async changes=>{
+   const result=await ok('reviewGenerationFailure',{...input,...changes});
+   assert.deepEqual([result.generationAuthorized,result.retryAuthorized,result.chargeAuthorized,
+    result.selection.recommendationEligible,result.selection.pricing],[false,false,false,false,'unverified']);
+   return result;
+  };
+  const expectCategories=(result,expected)=>assert.deepEqual(result.findings.map(item=>item.category),expected);
+  const diagnosed=await review({attemptId:'technical'});
+  expectCategories(diagnosed,['continuity-discrepancy','technical-provider-failure']);
+  assert.equal(diagnosed.findings[1].basis,'synthetic-attempt-evidence');
+  assert.equal(diagnosed.findings[1].evidence.failureCode,'service-unavailable');
+  for(const attemptId of ['uncertain-execution','uncertain-billing']){
+   expectCategories(await review({attemptId}),['continuity-discrepancy','uncertain-execution-or-billing']);
+  }
+  expectCategories(await review({attemptId:'technical-uncertain-billing'}),
+   ['continuity-discrepancy','technical-provider-failure','uncertain-execution-or-billing']);
+  expectCategories(await review({attemptId:'unknown'}),['continuity-discrepancy','insufficient-evidence']);
+  for(const attemptId of ['wrong-project','wrong-digest','tampered']){
+   assert.equal((await post('reviewGenerationFailure',{...input,attemptId})).status,409);
+  }
+  assert.equal((await post('reviewGenerationFailure',{...input,attemptId:'technical',model:{provider,model:'another-model'}})).status,409);
+  assert.equal((await post('reviewGenerationFailure',{...input,providerFailure:'service-unavailable'})).status,409);
+  assert.equal((await post('reviewGenerationFailure',input,{actor:stranger})).status,403);
+  assert.equal((await post('reviewGenerationFailure',input,{project:'another-film'})).status,403);
+  assert.equal((await post('reviewGenerationFailure',input,{actor:null})).status,401);
+  const observation={kind:'continuity-discrepancy',note:'Synthetic observation',familyId:family,versionId:anotherVersion};
+  const observed=await review({observation});
+  assert.equal(observed.findings[0].basis,'creator-reported');
+  assert.equal(observed.findings[0].evidence.versionDigest,earlier.digest);
+  console.log('GREEN GENERATION_DIAGNOSIS_PHYSICAL_TECHNICAL_CREATOR_EVIDENCE_AND_UNCERTAIN_OUTCOMES');
+
+  assert.equal(diagnosed.capability.environment,'synthetic');
+  assert.equal(diagnosed.capability.status,'qualified');
+  assert.equal(diagnosed.capability.quality,'criterion-qualified');
+  assert.equal((await review({qualityPriority:'audio-clarity'})).capability.quality,'criterion-unverified');
+  for(const [model,status] of [['synthetic-documented-model','documented'],['synthetic-expired-qualification','documented'],
+   ['synthetic-stale-model','stale'],['synthetic-new-model','unknown']]){
+   assert.equal((await review({model:{provider,model}})).capability.status,status);
+  }
+  draft.output.width=641;
+  const anotherPreparation=await prepare();
+  const unsupported=await review({preparation:anotherPreparation});
+  assert.equal(unsupported.capability.status,'unsupported');
+  assert.ok(unsupported.findings.some(item=>item.category==='unsupported-provider-requirements'));
+  const openScope=await review({preparation:anotherPreparation,model:{provider,model:'synthetic-unbounded-scope-model'}});
+  assert.equal(openScope.capability.status,'unverified-profile');
+  assert.ok(!openScope.findings.some(item=>item.category==='unsupported-provider-requirements'));
+  assert.equal((await post('reviewGenerationFailure',{...input,attemptId:'technical'})).status,409,'changed technical draft expires the prior proof');
+  assert.deepEqual(await attempts.find().sort({_id:1}).toArray(),immutable);
+  assert.deepEqual(await snapshotMedia(media),beforeMedia);
+  assert.deepEqual(await snapshotDb(),beforeDb);
+  assert.equal(escaped,0);
+  console.log('GREEN GENERATION_CAPABILITY_PHYSICAL_EXACT_PROFILE_DOCUMENTED_QUALIFIED_STALE_AND_UNKNOWN');
+ }
 
  versionReadBarrier=()=>ok('selectVersion',{familyId:family,versionId:anotherVersion,expectedRevision:1});
  assert.equal((await post('analyzeRegeneration',request)).status,409);

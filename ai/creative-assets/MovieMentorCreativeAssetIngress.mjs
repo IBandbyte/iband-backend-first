@@ -8,7 +8,7 @@ export const CREATIVE_ASSET_COLLECTIONS = Object.freeze(Object.fromEntries(
 const paths=/^\/(production|private-film)(\/|$)/i;
 const deny=(res,status)=>res.status(status).set('Cache-Control','no-store').json({ok:false});
 
-export function prepareMovieMentorCreativeAssetIngress({app,connection,env=process.env}){
+export function prepareMovieMentorCreativeAssetIngress({app,connection,env=process.env,generationEvidence}){
  if(env.MOVIE_MENTOR_CREATIVE_ASSETS_ENABLED!=='true')return null;
  let studio;
  app.use((req,res,next)=>{
@@ -27,6 +27,7 @@ export function prepareMovieMentorCreativeAssetIngress({app,connection,env=proce
    },
    authorize(ownerId,projectId){return studio?.authorizeCreativeAssetProject(ownerId,projectId);},
    readGenerationContext:(ownerId,projectId)=>studio?.readGenerationContext?.(ownerId,projectId),
+   generationEvidence,
    onError(){console.error('[creative-assets] reconciliation suspended');},
   }
  });

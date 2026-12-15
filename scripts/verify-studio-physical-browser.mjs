@@ -715,6 +715,14 @@ export function ClerkProvider({children,publishableKey}){
    await prep.getByLabel('Output duration in milliseconds',{exact:true}).fill('');
    await run();
    await prep.getByText('Conflict: Lighting',{exact:true}).waitFor();
+   if(process.env.STUDIO_GENERATION_DIAGNOSIS_PHYSICAL==='true'){
+    const diagnosis=workbench.getByRole('region',{name:'Failure and model review'});
+    await diagnosis.getByRole('button',{name:'Review failure and model fit'}).click();
+    await diagnosis.getByText('Continuity discrepancy',{exact:true}).waitFor();
+    await diagnosis.getByText('Saved creator decision',{exact:true}).waitFor();
+    assert.deepEqual(await checkpoint(),before);
+    console.log('GREEN APPLICATION_GENERATION_DIAGNOSIS_CURRENT_CREATOR_DECISION_REUSED_WITHOUT_MUTATION');
+   }
    await prep.getByLabel('Lighting',{exact:true}).fill('dawn');
    assert.equal(await prep.getByRole('button',{name:'Mark findings reviewed'}).count(),0);
    await run();

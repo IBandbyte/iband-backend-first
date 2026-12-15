@@ -92,6 +92,29 @@ async function verifyRegenerationReview({root,api,ownerCredential,foreignCredent
   await prep.getByRole('button',{name:'Mark findings reviewed'}).click();
   await prep.getByText('Findings reviewed for this draft.',{exact:true}).waitFor();
   assert.equal(await prep.getByLabel('Generation prompt',{exact:true}).inputValue(),'Preserve the unlit station sign.');
+  if(process.env.STUDIO_GENERATION_DIAGNOSIS_PHYSICAL==='true'){
+   const diagnosis=root.getByRole('region',{name:'Failure and model review'});
+   await diagnosis.getByText('Add a result observation or attempt ID',{exact:true}).click();
+   await diagnosis.getByLabel('Result observation',{exact:true}).selectOption('rejected-result');
+   await diagnosis.getByLabel('Observed result family ID',{exact:true}).fill('family-a');
+   await diagnosis.getByLabel('Observed result version ID',{exact:true}).fill('version-b');
+   await diagnosis.getByLabel('What you observed',{exact:true}).fill('The sign appears too early.');
+   await diagnosis.getByLabel('Provider ID',{exact:true}).fill('synthetic-unlisted');
+   await diagnosis.getByLabel('Exact model ID',{exact:true}).fill('synthetic-unlisted-model');
+   await diagnosis.getByLabel('Quality priority',{exact:true}).selectOption('scene-continuity');
+   await diagnosis.getByLabel('Recorded attempt ID',{exact:true}).fill('synthetic-unrecorded-attempt');
+   await diagnosis.getByRole('button',{name:'Review failure and model fit'}).click();
+   await diagnosis.getByText('Creator rejected the result',{exact:true}).waitFor();
+   await diagnosis.getByText('Creator report',{exact:true}).waitFor();
+   await diagnosis.getByText('family-a/version-b',{exact:true}).waitFor();
+   await diagnosis.getByText('Invalid or incomplete requirements',{exact:true}).waitFor();
+   await diagnosis.getByText('Insufficient evidence',{exact:true}).waitFor();
+   await diagnosis.getByText('No verified capability record for this exact provider and model.',{exact:true}).waitFor();
+   assert.equal(await diagnosis.getByText('Technical provider failure',{exact:true}).count(),0);
+   assert.equal(await prep.getByLabel('Generation prompt',{exact:true}).inputValue(),'Preserve the unlit station sign.');
+   assert.deepEqual(await financial(),beforeFinancial);
+   console.log('GREEN APPLICATION_GENERATION_DIAGNOSIS_EXPLICIT_CREATOR_REJECTION_UNKNOWN_MODEL_NO_CHARGE');
+  }
   const impactRequest={familyId:'family-a',baseVersionId:'version-a',expectedSelectionRevision:1,expectedApprovalRevision:approval.revision};
   const impact=await (await api('analyzeRegeneration',owner,impactRequest)).json();
   const draft={intent:'Owner test',prompt:'Owner prompt',sceneId:'',requirements:{},reference:null,
@@ -108,6 +131,12 @@ async function verifyRegenerationReview({root,api,ownerCredential,foreignCredent
   try{
    await writeFile(object,changed);
    await prep.getByText('Preparation expired. Review it again using the current film and source.',{exact:true}).waitFor();
+   if(process.env.STUDIO_GENERATION_DIAGNOSIS_PHYSICAL==='true'){
+    const diagnosis=root.getByRole('region',{name:'Failure and model review'});
+    assert.equal(await diagnosis.getByRole('list',{name:'Failure classifications'}).count(),0);
+    assert.equal(await diagnosis.getByRole('button',{name:'Review failure and model fit'}).isDisabled(),true);
+    console.log('GREEN APPLICATION_GENERATION_DIAGNOSIS_CLEARS_WHEN_PREPARATION_SOURCE_EXPIRES');
+   }
    await prepare();
    await prep.getByText('Check failed: Source integrity',{exact:true}).waitFor();
    assert.equal(await prep.getByText('Selected source bytes verified for this review.',{exact:true}).count(),0);

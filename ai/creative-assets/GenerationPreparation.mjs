@@ -56,7 +56,7 @@ function reviewDraft(draft, context, referenceVersion) {
   const unresolvedQuestions = [];
   const constraints = [];
   const missing = (label, recommendation) => findings.push({ type: 'missing', label, recommendation });
-  const conflict = (label, recommendation) => findings.push({ type: 'conflict', label, recommendation });
+  const conflict = (label, recommendation, code) => findings.push({ type: 'conflict', label, recommendation, ...(code ? { code } : {}) });
   const scene = context.scenes.find(item => item.id === draft.sceneId);
   if (!draft.intent.trim()) missing('Creator intent', 'Describe what this shot should accomplish.');
   if (!draft.prompt.trim()) missing('Generation prompt', 'Describe the desired output in your own words.');
@@ -79,7 +79,7 @@ function reviewDraft(draft, context, referenceVersion) {
         value: decision.value, dependencies: [{ key: decision.key, value: decision.value }] }, context.creatorTruth));
     } else {
       conflicts.push({ key, requiresCreatorDecision: true });
-      conflict(label, 'The linked current creator decision does not match this requirement. Compare them and decide which to keep.');
+      conflict(label, 'The linked current creator decision does not match this requirement. Compare them and decide which to keep.', 'saved-decision-mismatch');
     }
   }
   if (!draft.requirements.character.notApplicable && !referenceVersion) {
@@ -89,6 +89,7 @@ function reviewDraft(draft, context, referenceVersion) {
   if (referenceVersion && (draft.requirements.character.notApplicable || !['image', 'video'].includes(referenceVersion.kind))) {
     conflict('Character reference', 'Choose an image or video for the named character, or remove the reference if no character applies.');
   }
+  const beforeOutputChecks = findings.length;
   const { kind, width, height, durationMs } = draft.output;
   if (!kind) missing('Output kind', 'Choose image, video or audio.');
   if (['image', 'video'].includes(kind) && (!width || !height)) missing('Output dimensions', 'Enter width and height in pixels.');
@@ -98,11 +99,11 @@ function reviewDraft(draft, context, referenceVersion) {
   if (kind === 'image' && durationMs) conflict('Output duration', 'Remove the duration from a still-image output.');
   const continuity = buildContinuityConsequenceEnvelope({ creatorConfirmedContext: context.creatorTruth,
     constraints, conflicts, unresolvedQuestions });
-  return { findings, continuity, scene };
+  return { findings, continuity, scene, outputComplete: findings.length === beforeOutputChecks };
 }
 
 export function createGenerationPreparation({ readContext, regeneration, versions, verifySource }) {
-  async function prepare(input) {
+  async function prepare(input, includeCurrentFindings = false) {
     const { actor, projectId, impact, expectedPreparationDigest } = input;
     check(Object.keys(input).every(key => inputKeys.has(key)) && keys(impact, impactKeys) &&
       validDigest(impact.expectedAnalysisDigest) &&
@@ -147,10 +148,10 @@ export function createGenerationPreparation({ readContext, regeneration, version
     const preparationDigest = hash([...evidence, sourceVerified, referenceVerified]);
     if (expectedPreparationDigest !== undefined) {
       check(preparationDigest === expectedPreparationDigest, 'PREPARATION_SOURCE_EVIDENCE_CHANGED');
-      return { projectId, preparationDigest, current: true };
+      if (!includeCurrentFindings) return { projectId, preparationDigest, current: true };
     }
 
-    const { findings, continuity, scene } = reviewDraft(draft, context, referenceVersion);
+    const { findings, continuity, scene, outputComplete } = reviewDraft(draft, context, referenceVersion);
     if (!sourceVerified) findings.push({ type: 'verification', label: 'Source integrity',
       recommendation: 'The selected source could not be verified. Check its exact version and private asset before using it.' });
     if (referenceVersion && !referenceVerified) findings.push({ type: 'verification', label: 'Character reference integrity',
@@ -166,8 +167,12 @@ export function createGenerationPreparation({ readContext, regeneration, version
         .map(item => ({ id: item.decisionId, key: item.decisionKey, value: item.value })),
       findings, continuity: { status: continuity.status, matchedRequirements: continuity.constraints.map(item => item.category),
         unresolvedRequirements: continuity.unresolvedQuestions.map(item => item.key) },
+      technicalRequirements: { output: draft.output, complete: outputComplete && (!draft.reference || referenceVerified) },
       technicalFeasibility: 'provider-unverified', pricing: 'unverified', generationAuthorized: false,
     };
   }
-  return Object.freeze({ prepare });
+  return Object.freeze({ prepare: input => prepare(input), reviewAtDigest(input) {
+    check(validDigest(input.expectedPreparationDigest), 'PREPARATION_DIGEST_REQUIRED');
+    return prepare(input, true);
+  } });
 }
