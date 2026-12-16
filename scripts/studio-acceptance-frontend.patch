@@ -100,7 +100,7 @@ index fcd54020e84ba71cb26b3342fb4e666f5a5debf0..5e911ffdbc3a9ad7389acca87972b0a7
  export default function App() {
    return (
 diff --git a/src/components/studio/mentor/authority/CanonicalCreatorWorkspace.jsx b/src/components/studio/mentor/authority/CanonicalCreatorWorkspace.jsx
-index 9c7354644a72913305f7b50440da2e72daed60ad..1828d4db09902256da2544d02ebc6db5edaaa418 100644
+index 9c7354644a72913305f7b50440da2e72daed60ad..919f2c24bd2b5211336d9170ead9068dc3a8f834 100644
 --- a/src/components/studio/mentor/authority/CanonicalCreatorWorkspace.jsx
 +++ b/src/components/studio/mentor/authority/CanonicalCreatorWorkspace.jsx
 @@ -3,6 +3,13 @@ import React,{useEffect,useRef,useState} from 'react';
@@ -109,15 +109,23 @@ index 9c7354644a72913305f7b50440da2e72daed60ad..1828d4db09902256da2544d02ebc6db5
  import FilmDevelopmentPrompts from './FilmDevelopmentPrompts.jsx';
 +import {createProductionWorkspaceReact} from '../creative-assets/ProductionWorkspaceReact.mjs';
 +
-+function CreativeAssetWorkspace({projectId,credentials}){
++function CreativeAssetWorkspace({projectId,credentials,draftMemory}){
 + const Workspace=React.useMemo(()=>createProductionWorkspaceReact(React,{base:credentials.baseUrl}),[credentials.baseUrl]);
 + return <section aria-label="Creative assets"><Workspace projectId={projectId} sessionId={credentials.sessionId}
-+   getToken={credentials.getToken} authenticated={true}/></section>;
++   getToken={credentials.getToken} authenticated={true} draftMemory={draftMemory}/></section>;
 +}
  
  function containsCreatorTurn(view, message) {
   return Array.isArray(view?.conversationMessages)&&view.conversationMessages.some((entry,index,messages)=>
-@@ -58,7 +65,16 @@ export default function CanonicalCreatorWorkspace({services}){
+@@ -45,6 +52,7 @@ function containsDevelopmentEdit(view, edit) {
+ 
+ // Server projections are display-only until a durable editable admission succeeds.
+ export default function CanonicalCreatorWorkspace({services}){
++ const assetDrafts=React.useMemo(()=>new Map(),[services.creativeAssets?.sessionId]);
+  const [view,setView]=useState(null),[target,setTarget]=useState(''),[drafts,setDrafts]=useState({}),[busy,setBusy]=useState(true),[notice,setNotice]=useState('Recovering server authority');
+  const lifetime=useRef(0),running=useRef(false),attempts=useRef(new Map());
+  const conversationInput=useRef(null);
+@@ -58,7 +66,16 @@ export default function CanonicalCreatorWorkspace({services}){
   const [creatorSessionId]=useState(()=>globalThis.crypto.randomUUID());
   const uuid=()=>globalThis.crypto.randomUUID();
   const context=()=>services.recoveryServices();
@@ -135,7 +143,7 @@ index 9c7354644a72913305f7b50440da2e72daed60ad..1828d4db09902256da2544d02ebc6db5
   async function refreshSaved(epoch){
    const sequence=++discoverySequence.current;
    try{const result=verifySavedFilmDiscovery(await services.studioServices.request('/studio/owned-films',{}));if(epoch!==lifetime.current||sequence!==discoverySequence.current)return null;setSaved(result);setSavedNotice(result.films.length?'':'No saved movies yet.');return result;}
-@@ -100,7 +116,7 @@ export default function CanonicalCreatorWorkspace({services}){
+@@ -100,7 +117,7 @@ export default function CanonicalCreatorWorkspace({services}){
       if(containsCreatorTurn(result.view,attempt)){
        setDrafts(current=>({...current,[projectId]:''}));
        setNotice('Conversation saved.');
@@ -144,12 +152,12 @@ index 9c7354644a72913305f7b50440da2e72daed60ad..1828d4db09902256da2544d02ebc6db5
      }
     }
     return true;
-@@ -235,6 +251,8 @@ export default function CanonicalCreatorWorkspace({services}){
+@@ -235,6 +252,8 @@ export default function CanonicalCreatorWorkspace({services}){
    </section>
    <label>Film identity <input value={target} onChange={e=>setTarget(e.target.value)} disabled={busy}/></label>
    <button type="button" onClick={()=>recover()} disabled={busy||!target.trim()}>Recover film</button>
 +  {view&&!needsRecovery&&!view.writable&&services.creativeAssets&&
-+   <CreativeAssetWorkspace key={view.projectId} projectId={view.projectId} credentials={services.creativeAssets}/>}
++   <CreativeAssetWorkspace key={view.projectId} projectId={view.projectId} credentials={services.creativeAssets} draftMemory={assetDrafts}/>}
    {view&&<div><h2>Selected film</h2><output aria-label="Selected film identity">{view.projectId}</output><p>{needsRecovery?'Recovery required':view.writable?'Server editable':'Read only'}</p>
     <h3 aria-label="Selected movie title">{saved?.films.find(f=>f.projectId===view.projectId)?.title||'Untitled movie'}</h3>
     <form onSubmit={rename}><label>Movie title <input aria-label="Movie title" maxLength={120} value={titleDraft} onChange={e=>setTitleDraft(e.target.value)} disabled={busy||needsRecovery||view.writable||!saved?.films.some(f=>f.projectId===view.projectId)}/></label><button type="submit" disabled={busy||needsRecovery||view.writable||!titleDraft.trim()||!saved?.films.some(f=>f.projectId===view.projectId)}>Save movie title</button><p>{titleNotice}</p></form>
@@ -232,21 +240,892 @@ index f96e953cccac32a023751508176b95cea8b4578e..4d3519c79b02ac1c355d232feed1c65e
      return {ok:true,services:ready};
     }catch(error){
      if(!current())return {ok:false,reason:'stale-authentication'};
+diff --git a/src/components/studio/mentor/creative-assets/GenerationFailureReview.mjs b/src/components/studio/mentor/creative-assets/GenerationFailureReview.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..133ed96471d8977bc58d33f54b68203bd3eaca76
+--- /dev/null
++++ b/src/components/studio/mentor/creative-assets/GenerationFailureReview.mjs
+@@ -0,0 +1,167 @@
++const labels = {
++  'technical-provider-failure': 'Technical provider failure',
++  'creator-rejected-result': 'Creator rejected the result',
++  'continuity-discrepancy': 'Continuity discrepancy',
++  'invalid-or-incomplete-requirements': 'Invalid or incomplete requirements',
++  'unsupported-provider-requirements': 'Unsupported provider requirements',
++  'uncertain-execution-or-billing': 'Uncertain execution or billing',
++  'insufficient-evidence': 'Insufficient evidence',
++};
++const capabilityStatus = {
++  unknown: 'No verified capability record for this exact provider and model.',
++  stale: 'Provider documentation is outside its reviewed dates.',
++  'requirements-incomplete': 'Complete the technical requirements to check model fit.',
++  'unverified-profile': 'Support for this exact technical profile is unverified.',
++  unsupported: 'The reviewed capability scope excludes this technical profile.',
++  documented: 'This profile is documented. Current physical qualification for it is unverified.',
++  qualified: 'Current physical evidence covers this exact technical profile.',
++};
++const sourceLabels = {
++  'creator-reported': 'Creator report',
++  'current-creator-decision': 'Saved creator decision',
++  'current-preparation': 'Current preparation',
++  'reviewed-provider-documentation': 'Provider documentation',
++  'recorded-attempt-evidence': 'Bound attempt record',
++  'synthetic-capability-evidence': 'Synthetic capability fixture',
++  'synthetic-attempt-evidence': 'Synthetic attempt fixture',
++};
++
++export function mountGenerationFailureReview({ root, client }) {
++  const doc = root.ownerDocument;
++  function node(tag, text = '') {
++    const el = doc.createElement(tag);
++    el.textContent = text;
++    return el;
++  }
++  const section = node('section');
++  section.setAttribute('aria-label', 'Failure and model review');
++  section.append(node('h3', 'Failure and model review'),
++    node('p', 'Review preparation to diagnose this draft or check an exact provider model. These checks never retry or charge.'));
++  function field(parent, label, choices, tag) {
++    const input = node(tag ?? (choices ? 'select' : 'input'));
++    input.setAttribute('aria-label', label);
++    if (choices) for (const [id, label] of choices) {
++      const option = node('option', label);
++      option.value = id;
++      input.append(option);
++    }
++    const name = node('label', label + ' ');
++    name.append(input);
++    const row = node('div');
++    row.append(name);
++    parent.append(row);
++    return input;
++  }
++  const evidence = node('details');
++  evidence.append(node('summary', 'Add a result observation or attempt ID'));
++  section.append(evidence);
++  const observationKind = field(evidence, 'Result observation', [
++    ['', 'No result observation'], ['rejected-result', 'I rejected this result'],
++    ['continuity-discrepancy', 'I observed a character or scene discrepancy'],
++  ]);
++  const family = field(evidence, 'Observed result family ID');
++  const version = field(evidence, 'Observed result version ID');
++  const note = field(evidence, 'What you observed', null, 'textarea');
++  note.maxLength = 2000;
++  const attempt = field(evidence, 'Recorded attempt ID');
++  const provider = field(section, 'Provider ID');
++  const model = field(section, 'Exact model ID');
++  const quality = field(section, 'Quality priority', [
++    ['', 'Choose a priority (optional)'], ['reference-fidelity', 'Reference fidelity'],
++    ['scene-continuity', 'Scene continuity'], ['visual-detail', 'Visual detail'], ['audio-clarity', 'Audio clarity'],
++  ]);
++  const button = node('button', 'Review failure and model fit');
++  button.type = 'button';
++  button.disabled = true;
++  const status = node('p');
++  status.setAttribute('aria-live', 'polite');
++  const output = node('div');
++  section.append(button, status, output);
++  root.append(section);
++
++  let currentPreparation = null;
++  let pending = null;
++  let expires;
++  function clear() {
++    clearTimeout(expires);
++    pending?.abort();
++    pending = null;
++    button.disabled = !currentPreparation;
++    status.textContent = '';
++    output.replaceChildren();
++  }
++  function draw(result) {
++    const findings = node('ul');
++    findings.setAttribute('aria-label', 'Failure classifications');
++    for (const item of result.findings) {
++      const li = node('li');
++      li.append(node('strong', labels[item.category] ?? item.category));
++      if (sourceLabels[item.basis]) li.append(node('p', sourceLabels[item.basis]));
++      li.append(node('p', item.recommendation));
++      if (item.basis === 'creator-reported') {
++        li.append(node('p', item.evidence.familyId + '/' + item.evidence.versionId), node('p', item.evidence.note));
++      }
++      if (Array.isArray(item.evidence)) {
++        const checks = node('ul');
++        for (const check of item.evidence) checks.append(node('li', check.label + ' — ' + check.recommendation));
++        li.append(checks);
++      }
++      findings.append(li);
++    }
++    output.replaceChildren(result.findings.length ? findings : node('p', 'No failure established by this review.'));
++    const capability = result.capability;
++    if (capability) {
++      output.append(node('h4', 'Model fit'), node('p', capabilityStatus[capability.status]));
++      if (capability.environment === 'synthetic') output.append(node('p', 'Synthetic fixture evidence.'));
++      if (capability.documentation) output.append(node('p', 'Documentation reviewed ' + capability.documentation.verifiedAt +
++        ' · expires ' + capability.documentation.expiresAt));
++      if (capability.qualification) output.append(node('p', 'Physical verification expires ' + capability.qualification.expiresAt));
++      if (capability.documentation && ['documented', 'qualified', 'unsupported', 'unverified-profile'].includes(capability.status)) {
++        const dates = [capability.documentation.expiresAt];
++        if (capability.status === 'qualified') dates.push(capability.qualification.expiresAt);
++        expires = setTimeout(() => { clear(); status.textContent = 'Capability evidence expired. Review model fit again.'; },
++          Math.max(0, Math.min(2147483647, ...dates.map(date => Date.parse(date) - Date.now()))));
++      }
++      if (capability.quality === 'criterion-unverified') output.append(node('p', 'Evidence for the selected quality priority is unverified.'));
++      if (capability.quality === 'criterion-qualified') output.append(node('p', 'Physical evidence covers the selected quality priority.'));
++      output.append(node('p', 'Cost is unverified. A model recommendation requires verified cost and suitability.'));
++    }
++  }
++  button.onclick = async () => {
++    if (!currentPreparation || pending) return;
++    clear();
++    const controller = new AbortController();
++    pending = controller;
++    button.disabled = true;
++    status.textContent = 'Checking preparation and recorded evidence…';
++    const timeout = setTimeout(() => {
++      if (pending === controller) { clear(); status.textContent = 'The review timed out. Try again.'; }
++    }, 8000);
++    try {
++      const result = await client.reviewGenerationFailure({
++        preparation: currentPreparation,
++        model: provider.value || model.value ? { provider: provider.value.trim(), model: model.value.trim() } : null,
++        qualityPriority: quality.value || null, attemptId: attempt.value.trim() || null,
++        observation: observationKind.value ? { kind: observationKind.value, familyId: family.value.trim(),
++          versionId: version.value.trim(), note: note.value } : null,
++      }, controller.signal);
++      if (pending !== controller || controller.signal.aborted) return;
++      draw(result);
++      status.textContent = '';
++    } catch {
++      if (pending === controller) status.textContent =
++        'Review unavailable. Check the current preparation and exact IDs, then try again.';
++    } finally {
++      clearTimeout(timeout);
++      if (pending === controller) {
++        pending = null;
++        button.disabled = !currentPreparation;
++      }
++    }
++  };
++  section.addEventListener('input', clear);
++  return {
++    bind(preparation) { currentPreparation = preparation; clear(); },
++    dispose() { currentPreparation = null; clear(); section.remove(); },
++  };
++}
+diff --git a/src/components/studio/mentor/creative-assets/GenerationPreparationReview.mjs b/src/components/studio/mentor/creative-assets/GenerationPreparationReview.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6def4a11e676cf94d37ad5d6eb67b616feafb6d8
+--- /dev/null
++++ b/src/components/studio/mentor/creative-assets/GenerationPreparationReview.mjs
+@@ -0,0 +1,199 @@
++import { mountGenerationQuoteReview } from './GenerationQuoteReview.mjs';
++import { mountGenerationFailureReview } from './GenerationFailureReview.mjs';
++
++const fields = {
++  story: 'Story beat', character: 'Character identity', wardrobe: 'Wardrobe', props: 'Props',
++  location: 'Location', lighting: 'Lighting', sceneContinuity: 'Scene continuity',
++};
++const expired = 'Preparation expired. Review it again using the current film and source.';
++const technical = 'Provider capabilities and pricing are unverified. Generation is disabled.';
++
++export function mountGenerationPreparation({ root, client, saved, attachBudget }) {
++  const doc = root.ownerDocument;
++  function node(tag, text = '') {
++    const element = doc.createElement(tag);
++    element.textContent = text;
++    return element;
++  }
++  const section = node('section');
++  section.setAttribute('aria-label', 'Generation preparation');
++  const heading = node('h3', 'Generation preparation');
++  const hint = node('p', 'This checklist leaves your prompt and approved work intact. Review regeneration impact to bind the source.');
++  const status = node('p');
++  status.setAttribute('aria-live', 'polite');
++  const result = node('div');
++  section.append(heading, hint, node('p', technical));
++
++  function control(parent, label, tag, value = '', type) {
++    const input = node(tag);
++    if (type) input.type = type;
++    if (tag === 'select') input.setAttribute('aria-label', label);
++    if (type === 'checkbox') input.checked = Boolean(value);
++    else if (tag !== 'select') input.value = value;
++    const field = node('label', label + ' ');
++    field.append(input);
++    const group = node('div');
++    group.append(field);
++    parent.append(group);
++    return input;
++  }
++  function options(select, entries, value, placeholder) {
++    const choices = [{ id: '', label: placeholder }, ...entries];
++    if (value && !choices.some(item => item.id === value)) choices.push({ id: value, label: 'Previously selected ID ' + value });
++    select.replaceChildren(...choices.map(item => {
++      const option = node('option', item.label);
++      option.value = item.id;
++      return option;
++    }));
++    select.value = value ?? '';
++  }
++  const intent = control(section, 'Creator intent', 'textarea', saved?.intent);
++  intent.maxLength = 4000;
++  const prompt = control(section, 'Generation prompt', 'textarea', saved?.prompt);
++  prompt.maxLength = 12000;
++  const scene = control(section, 'Saved scene', 'select');
++  options(scene, [], saved?.sceneId, 'Choose a saved scene');
++  const continuity = node('fieldset');
++  continuity.append(node('legend', 'Creative requirements'));
++  section.append(continuity);
++  const requirements = Object.fromEntries(Object.entries(fields).map(([key, label]) => {
++    const prior = saved?.requirements?.[key];
++    const value = control(continuity, label, 'input', prior?.value);
++    value.maxLength = 4000;
++    const notApplicable = control(continuity, label + ' not applicable', 'input', prior?.notApplicable, 'checkbox');
++    if (key === 'story') notApplicable.disabled = true;
++    const decisionId = control(continuity, label + ' saved creator decision', 'select');
++    options(decisionId, [], prior?.decisionId, 'Link a saved creator decision (optional)');
++    return [key, { value, notApplicable, decisionId }];
++  }));
++  const referenceFamily = control(section, 'Character reference family ID', 'input', saved?.referenceFamily);
++  const referenceVersion = control(section, 'Character reference version', 'input', saved?.referenceVersion);
++  const kind = control(section, 'Output kind', 'select');
++  options(kind, ['image', 'video', 'audio'].map(id => ({ id, label: id })), saved?.output.kind, 'Choose an output kind');
++  const width = control(section, 'Output width in pixels', 'input', saved?.output.width, 'number');
++  const height = control(section, 'Output height in pixels', 'input', saved?.output.height, 'number');
++  const durationMs = control(section, 'Output duration in milliseconds', 'input', saved?.output.durationMs, 'number');
++  const button = node('button', 'Review preparation');
++  button.type = 'button';
++  button.disabled = true;
++  section.append(button, status, result);
++  root.append(section);
++  const failureReview = mountGenerationFailureReview({ root, client });
++  const quoteReview = mountGenerationQuoteReview({ root, client, attachBudget });
++
++  let impact = null;
++  let current = null;
++  let pending = null;
++  const number = input => input.value === '' ? null : Number(input.value);
++  function snapshot() {
++    return {
++      intent: intent.value, prompt: prompt.value, sceneId: scene.value,
++      requirements: Object.fromEntries(Object.entries(requirements).map(([key, field]) => [key, {
++        value: field.value.value, notApplicable: field.notApplicable.checked, decisionId: field.decisionId.value,
++      }])),
++      referenceFamily: referenceFamily.value, referenceVersion: referenceVersion.value,
++      output: { kind: kind.value, width: number(width), height: number(height), durationMs: number(durationMs) },
++    };
++  }
++  function invalidate(text = expired) {
++    const hadReview = Boolean(current || pending);
++    pending?.abort();
++    pending = null;
++    current = null;
++    failureReview.bind(null);
++    quoteReview.bind(null);
++    button.disabled = !impact;
++    result.replaceChildren();
++    status.textContent = hadReview ? text : '';
++  }
++  function draw(review) {
++    options(scene, review.scenes, scene.value, 'Choose a saved scene');
++    for (const field of Object.values(requirements)) {
++      options(field.decisionId, review.decisions.map(item => ({ id: item.id, label: item.key + ' — ' + item.value })),
++        field.decisionId.value, 'Link a saved creator decision (optional)');
++    }
++    const facts = [
++      node('p', review.sourceVerified ? 'Selected source bytes verified for this review.' : 'Selected source bytes could not be verified.'),
++      node('p', 'Selected source version: ' + review.source.versionId),
++      node('p', review.reference ? ('Character reference version: ' + review.reference.versionId +
++        (review.referenceVerified ? ' — exact saved bytes verified.' : ' — bytes unverified.')) : 'No saved character reference verified.'),
++      node('p', review.hasSavedBrief ? 'The film has a saved brief.' : 'The film has no saved brief.'),
++      node('p', review.hasSavedScript ? 'The film has a saved script.' : 'The film has no saved script.'),
++      node('p', 'Active creative approvals: ' + review.approvedDecisionCount),
++    ];
++    if (review.selectedScene) facts.push(node('h4', 'Saved scene'), node('p', review.selectedScene.text));
++    if (review.referenceVerified) facts.push(node('p', 'Confirm that this reference depicts the intended character.'));
++    if (review.continuity.matchedRequirements.length) {
++      facts.push(node('p', 'Matched saved decisions: ' + review.continuity.matchedRequirements.map(key => fields[key]).join(', ')));
++    }
++    if (review.continuity.unresolvedRequirements.length) {
++      facts.push(node('p', 'Compare with the saved film: ' + review.continuity.unresolvedRequirements.map(key => fields[key]).join(', ')));
++    }
++    const findings = node('ul');
++    findings.setAttribute('aria-label', 'Preparation findings');
++    const labels = { missing: 'Missing', conflict: 'Conflict', verification: 'Check failed' };
++    for (const finding of review.findings) {
++      const item = node('li');
++      item.append(node('strong', labels[finding.type] + ': ' + finding.label), node('p', finding.recommendation));
++      findings.append(item);
++    }
++    const acknowledge = node('button', 'Mark findings reviewed');
++    acknowledge.type = 'button';
++    acknowledge.onclick = () => { acknowledge.disabled = true; status.textContent = 'Findings reviewed for this draft.'; };
++    result.replaceChildren(...facts, node('h4', 'Preparation findings'),
++      review.findings.length ? findings : node('p', 'No missing or conflicting structured requirements were detected.'), acknowledge);
++  }
++  async function read(recheck) {
++    if (!impact || pending || (recheck && !current)) return;
++    if (!recheck) invalidate('');
++    const attempt = new AbortController();
++    pending = attempt;
++    button.disabled = true;
++    const expiry = setTimeout(() => { if (pending === attempt) invalidate(expired); }, 5000);
++    try {
++      const { referenceFamily: familyId, referenceVersion: versionId, ...draft } = snapshot();
++      const reference = !familyId && !versionId ? null : { familyId, versionId };
++      const request = { impact, draft: { ...draft, reference } };
++      if (recheck) request.expectedPreparationDigest = current;
++      const review = await client.reviewGenerationPreparation(request, attempt.signal);
++      if (pending !== attempt) return;
++      if (recheck && review.preparationDigest !== current) return invalidate();
++      if (!recheck) {
++        current = review.preparationDigest;
++        draw(review);
++        const reviewedPreparation = { ...request, expectedPreparationDigest: current };
++        failureReview.bind(reviewedPreparation);
++        quoteReview.bind(reviewedPreparation);
++        status.textContent = '';
++      }
++    } catch (error) {
++      if (pending === attempt) invalidate(['AUTH_REQUIRED', 'REQUEST_DENIED_401', 'REQUEST_DENIED_403'].includes(error.message)
++        ? 'Sign in with access to this film, then review again.' : recheck ? expired
++          : 'Review unavailable. Check the selected source, reference IDs and technical requirements, then try again.');
++    } finally {
++      clearTimeout(expiry);
++      if (pending === attempt) {
++        pending = null;
++        button.disabled = !impact;
++      }
++    }
++  }
++  button.onclick = () => read(false);
++  section.addEventListener('input', () => invalidate());
++  return {
++    bind(source) {
++      if (source?.expectedAnalysisDigest === impact?.expectedAnalysisDigest) return;
++      impact = source;
++      invalidate();
++      if (!impact) {
++        options(scene, [], scene.value, 'Choose a saved scene');
++        for (const { decisionId } of Object.values(requirements)) {
++          options(decisionId, [], decisionId.value, 'Link a saved creator decision (optional)');
++        }
++      }
++    },
++    revalidate: () => read(true),
++    snapshot,
++    dispose() { impact = null; invalidate(); failureReview.dispose(); quoteReview.dispose(); section.remove(); },
++  };
++}
+diff --git a/src/components/studio/mentor/creative-assets/GenerationQuoteReview.mjs b/src/components/studio/mentor/creative-assets/GenerationQuoteReview.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5d2db95990da196ca4fd0d4dcd379a911acc97fa
+--- /dev/null
++++ b/src/components/studio/mentor/creative-assets/GenerationQuoteReview.mjs
+@@ -0,0 +1,156 @@
++const statuses = {
++  'preparation-incomplete': 'Resolve the preparation findings before requesting a quote.',
++  'no-qualified-tariff': 'No qualified model and current reviewed tariff match these requirements.',
++  'balance-unavailable': 'The current creator credit balance is unavailable.',
++  'insufficient-balance': 'Insufficient creator credits to confirm this quote.',
++  reviewable: 'Review the exact model, output, and amounts below.',
++};
++
++function usd(micros) {
++  const amount = String(micros).padStart(7, '0');
++  return 'USD ' + amount.slice(0, -6) + '.' + amount.slice(-6);
++}
++
++export function mountGenerationQuoteReview({ root, client, attachBudget }) {
++  const doc = root.ownerDocument;
++  const node = (tag, text = '') => {
++    const element = doc.createElement(tag);
++    element.textContent = text;
++    return element;
++  };
++  const section = node('section');
++  section.setAttribute('aria-label', 'Generation quote review');
++  section.append(node('h3', 'Generation quote review'), node('p', 'Reviewing a quote never holds credits, charges, or generates.'));
++  function field(parent, label, choices) {
++    const input = node(choices ? 'select' : 'input');
++    input.setAttribute('aria-label', label);
++    if (choices) for (const [value, name] of choices) {
++      const option = node('option', name);
++      option.value = value;
++      input.append(option);
++    }
++    const caption = node('label', label + ' ');
++    caption.append(input);
++    const wrapper = node('div');
++    wrapper.append(caption);
++    parent.append(wrapper);
++    return input;
++  }
++  const region = field(section, 'Billing region');
++  const tier = field(section, 'Service tier');
++  const preference = field(section, 'Model preference', [
++    ['balanced', 'Balanced'], ['economy', 'Economy'], ['quality', 'Quality'], ['manual', 'Manual'],
++  ]);
++  const quality = field(section, 'Required quality evidence', [
++    ['', 'Use the qualified profile'], ['reference-fidelity', 'Reference fidelity'], ['scene-continuity', 'Scene continuity'],
++    ['visual-detail', 'Visual detail'], ['audio-clarity', 'Audio clarity'],
++  ]);
++  const manual = node('fieldset');
++  manual.append(node('legend', 'Exact model selection'));
++  const provider = field(manual, 'Quote provider ID');
++  const model = field(manual, 'Quote exact model ID');
++  manual.hidden = true;
++  section.append(manual);
++  const calculate = node('button', 'Check model and quote');
++  calculate.type = 'button';
++  const status = node('p');
++  status.setAttribute('aria-live', 'polite');
++  const output = node('div');
++  section.append(calculate, status, output);
++  root.append(section);
++
++  let preparation = null;
++  let pending = null;
++  let expires;
++  calculate.disabled = true;
++  function clear() {
++    clearTimeout(expires);
++    pending?.abort();
++    pending = null;
++    output.replaceChildren();
++    status.textContent = '';
++    calculate.disabled = !preparation;
++  }
++  function draw(result, request) {
++    status.textContent = result.reviewed ? 'Exact quote reviewed. No credits were held or spent.' : statuses[result.status];
++    const quote = result.quote;
++    if (!quote) return;
++    const expected = quote.expectedOutput;
++    const dimensions = expected.width === null ? '' : ' · ' + expected.width + ' × ' + expected.height + ' px';
++    const duration = expected.durationMs === null ? '' : ' · ' + expected.durationMs + ' ms';
++    const available = quote.remainingCredits === null ? 'Balance unavailable' : 'Available credits ' + quote.remainingCredits;
++    output.append(
++      node('h4', quote.provider + ' / ' + quote.model),
++      node('p', result.explanation), node('p', 'Expected output · one ' + expected.kind + dimensions + duration),
++      node('p', 'Qualified quality evidence · ' + quote.qualifiedCriteria.map(value => value.replaceAll('-', ' ')).join(', ')),
++      node('p', quote.creditUnits + ' creator credits · monetary equivalent ' + usd(quote.creatorEquivalentMicros)),
++      node('p', available + (quote.projectedRemainingCredits === null ? '' : ' · after proposed cost ' + quote.projectedRemainingCredits)),
++      node('p', 'Provider estimate ' + usd(quote.providerCosts.estimatedMicros) +
++        ' · reviewed upper estimate ' + usd(quote.providerCosts.reviewedUpperMicros)),
++      node('p', 'No enforceable provider maximum has been established.'),
++      node('p', 'Expires ' + quote.expiresAt),
++    );
++    if (quote.environment === 'synthetic') output.append(node('p', 'Synthetic tariff and capability evidence.'));
++    if (result.options.length > 1) {
++      const options = node('ul');
++      options.setAttribute('aria-label', 'Compared models');
++      for (const option of result.options) {
++        options.append(node('li', option.provider + ' / ' + option.model + ' · ' + option.creditUnits + ' credits · ' +
++          option.qualifiedCriteria.join(', ') + ' · reviewed provider upper estimate ' +
++          usd(option.providerCosts.reviewedUpperMicros) + (option.affordable ? '' : ' · unavailable at current balance')));
++      }
++      output.append(options);
++    }
++    const expiry = Date.parse(quote.expiresAt) - Date.now();
++    expires = setTimeout(() => { clear(); status.textContent = 'Quote expired. Check the current model and price again.'; }, Math.max(0, expiry));
++    if (result.planningQuote && attachBudget) {
++      const attach = node('button', 'Attach quote to planned output');
++      attach.type = 'button';
++      attach.onclick = () => {
++        status.textContent = attachBudget(request, result.planningQuote)
++          ? 'Quote attached to the selected planned output.'
++          : 'Choose a planned output in this quote’s scene.';
++      };
++      output.append(attach);
++    }
++    if (result.reviewToken) {
++      const confirm = node('button', 'Confirm review of this exact quote');
++      confirm.type = 'button';
++      confirm.onclick = () => run({ ...request, reviewToken: result.reviewToken });
++      output.append(confirm);
++    }
++  }
++
++  async function run(request) {
++    if (!preparation || pending) return;
++    clear();
++    const controller = new AbortController();
++    pending = controller;
++    calculate.disabled = true;
++    status.textContent = 'Checking preparation, evidence, and balance…';
++    const timeout = setTimeout(() => {
++      if (pending === controller) { clear(); status.textContent = 'Quote review timed out. Check again.'; }
++    }, 8000);
++    try {
++      const result = await client.reviewGenerationQuote(request, controller.signal);
++      if (pending === controller) draw(result, request);
++    } catch {
++      if (pending === controller) status.textContent = 'Quote review was denied. Recheck the current preparation, model, and price.';
++    } finally {
++      clearTimeout(timeout);
++      if (pending === controller) { pending = null; calculate.disabled = !preparation; }
++    }
++  }
++  calculate.onclick = () => run({
++    preparation,
++    market: { currency: 'USD', region: region.value.trim(), serviceTier: tier.value.trim() },
++    preference: preference.value,
++    manualModel: preference.value === 'manual' ? { provider: provider.value.trim(), model: model.value.trim() } : null,
++    qualityPriority: quality.value || null,
++  });
++  section.addEventListener('input', () => { manual.hidden = preference.value !== 'manual'; clear(); });
++  return {
++    bind(current) { preparation = current; clear(); },
++    dispose() { preparation = null; clear(); section.remove(); },
++  };
++}
+diff --git a/src/components/studio/mentor/creative-assets/ProductionBudgetView.mjs b/src/components/studio/mentor/creative-assets/ProductionBudgetView.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..96185fca0b98f5c5b5d4ea5d731f8d97cdee5bdb
+--- /dev/null
++++ b/src/components/studio/mentor/creative-assets/ProductionBudgetView.mjs
+@@ -0,0 +1,283 @@
++const attention = {
++  missing: 'Quote missing',
++  expired: 'Quote expired',
++  'refresh-required': 'Quote needs refreshing',
++  'preparation-changed': 'Preparation or source changed',
++  'scene-unavailable': 'Scene no longer available',
++  unsupported: 'No current supported quote',
++  changed: 'Model or price changed',
++};
++
++function usd(micros) {
++  const value = BigInt(micros);
++  const absolute = String(value < 0n ? -value : value).padStart(7, '0');
++  return (value < 0n ? '−' : '') + 'USD ' + absolute.slice(0, -6) + '.' + absolute.slice(-6);
++}
++
++export function mountProductionBudget({ root, client, saved }) {
++  const doc = root.ownerDocument;
++  const node = (tag, text = '') => {
++    const element = doc.createElement(tag);
++    element.textContent = text;
++    return element;
++  };
++  const section = node('section');
++  section.setAttribute('aria-label', 'Film budget');
++  section.append(node('h3', 'Film budget'));
++  function field(label, tag = 'input') {
++    const control = node(tag);
++    control.setAttribute('aria-label', label);
++    const wrapper = node('label', label + ' ');
++    wrapper.append(control);
++    section.append(wrapper);
++    return control;
++  }
++  function button(label, action) {
++    const control = node('button', label);
++    control.type = 'button';
++    control.onclick = action;
++    return control;
++  }
++  function choices(control, rows, empty) {
++    const selected = control.value;
++    const items = [{ id: '', label: empty }, ...rows];
++    control.replaceChildren(...items.map(({ id, label }) => {
++      const option = node('option', label);
++      option.value = id;
++      return option;
++    }));
++    control.value = items.some(row => row.id === selected) ? selected : '';
++  }
++
++  const scene = field('Budget scene', 'select');
++  const title = field('Planned output name');
++  title.maxLength = 120;
++  title.value = saved?.title ?? '';
++  const add = button('Add planned output', addOutput);
++  section.append(add);
++  const selectedLine = field('Planned output to quote', 'select');
++  const remove = button('Remove selected planned output', removeOutput);
++  section.append(remove);
++  const contingency = field('Contingency percent');
++  contingency.type = 'number';
++  contingency.min = '0';
++  contingency.max = '100';
++  contingency.step = '0.01';
++  contingency.value = saved?.contingency ?? '0';
++  const review = button('Review proposed budget', forecast);
++  const load = button('Reload budget history', () => void readHistory(true));
++  const message = node('p');
++  message.setAttribute('aria-live', 'polite');
++  const approvedView = node('div');
++  const proposedView = node('div');
++  section.append(review, load, message, approvedView, proposedView);
++  root.append(section);
++
++  let lines = structuredClone(saved?.lines ?? []);
++  let initialized = Boolean(saved);
++  let record = null;
++  let attempt = null;
++  let closed = false;
++  let preserved = false;
++  let restoredControls = false;
++  let reviewedProposal = null;
++  let expiry;
++  let recoveryIntent = saved?.recoveryIntent ?? null;
++
++  function invalidate(text = '', showRecovery = true) {
++    clearTimeout(expiry);
++    attempt?.abort();
++    attempt = null;
++    reviewedProposal = null;
++    proposedView.replaceChildren();
++    if (recoveryIntent && showRecovery) proposedView.append(button('Retry same budget approval', () => void approve(recoveryIntent)));
++    message.textContent = text;
++  }
++  function drawLines() {
++    choices(selectedLine, lines.map(line => ({ id: line.id, label: line.label + ' · ' + (line.quote ? 'quote attached' : 'unquoted') })),
++      'Choose a planned output');
++  }
++  function addOutput() {
++    if (!record || !scene.value || !title.value.trim() || lines.length >= 24) return;
++    const id = crypto.randomUUID();
++    lines.push({ id, sceneId: scene.value, label: title.value.trim(), quote: null });
++    preserved = true;
++    invalidate();
++    drawLines();
++    selectedLine.value = id;
++    title.value = '';
++  }
++  function removeOutput() {
++    const id = selectedLine.value;
++    if (!id) return;
++    lines = lines.filter(line => line.id !== id);
++    preserved = true;
++    invalidate();
++    drawLines();
++  }
++
++  function amounts(value) {
++    return [
++      value.credits + ' creator credits', usd(value.creatorEquivalentMicros) + ' creator equivalent',
++      usd(value.providerEstimateMicros) + ' provider estimate', usd(value.providerUpperMicros) + ' modeled provider upper estimate',
++    ].join(' · ');
++  }
++  function drawHistory() {
++    approvedView.replaceChildren(node('h4', 'Approved budget history'));
++    if (!record.history.length) approvedView.append(node('p', 'No budget revision has been approved.'));
++    for (const item of record.history.toReversed()) {
++      const history = node('details');
++      history.open = item.revision === record.revision;
++      history.append(node('summary', 'Approved revision ' + item.revision), node('p', amounts(item.forecast.total)),
++        node('p', 'Historical planning figures · ' + item.approvedAt),
++        node('p', 'Available credits when approved · ' + item.forecast.availableCredits));
++      for (const scene of item.forecast.scenes.filter(scene=>scene.outputCount)) {
++        const previous = node('ul');
++        for (const line of item.forecast.lines.filter(line=>line.sceneId===scene.id)) {
++          previous.append(node('li', line.label + ' · ' + line.quote.provider + ' / ' + line.quote.model + ' · ' + amounts(line.amounts)));
++        }
++        history.append(node('h5', scene.label + ' · ' + amounts(scene.knownSubtotal)), previous);
++      }
++      approvedView.append(history);
++    }
++  }
++  function drawForecast(result, request) {
++    const { forecast: view, comparison } = result;
++    proposedView.replaceChildren(node('h4', 'Proposed budget'),
++      node('p', 'Known subtotal · ' + amounts(view.knownSubtotal)),
++      node('p', 'Contingency · ' + (view.contingencyBps / 100) + '% of each known measure, rounded up to a whole credit or microdollar.'),
++      node('p', 'Contingency amount · ' + amounts(view.contingency)),
++      node('p', view.complete ? 'Complete forecast · ' + amounts(view.total) : 'Incomplete forecast · ' +
++        view.quotedCount + ' of ' + view.outputCount + ' outputs have current quotes.'),
++      node('p', 'No enforceable provider maximum is established.'));
++    proposedView.append(node('p', view.availableCredits === null ? 'Available credits unknown' : 'Available credits ' + view.availableCredits));
++    if (view.shortfall !== null) proposedView.append(node('p', 'Credit shortfall ' + view.shortfall));
++    else if (view.projectedBalance !== null) proposedView.append(node('p', 'Projected remaining credits ' + view.projectedBalance));
++    for (const item of view.scenes) {
++      const details = node('section');
++      details.setAttribute('aria-label', 'Scene budget ' + item.label);
++      details.append(node('h5', item.label), node('p', item.outputCount ? 'Known scene subtotal · ' + amounts(item.knownSubtotal)
++        : 'No planned outputs'));
++      const outputList = node('ul');
++      for (const line of view.lines.filter(line => line.sceneId === item.id)) {
++        const entry = node('li', line.label + ' · ' + (line.quote ? amounts(line.amounts) : attention[line.status]));
++        if (line.candidateAmounts) entry.append(node('p', 'Requote candidate · ' + line.current.provider + ' / ' +
++          line.current.model + ' · ' + amounts(line.candidateAmounts)));
++        outputList.append(entry);
++      }
++      details.append(outputList);
++      proposedView.append(details);
++    }
++    for (const line of view.lines.filter(line => line.status === 'scene-unavailable')) {
++      proposedView.append(node('p', line.label + ' · ' + attention[line.status]));
++    }
++    if (comparison.previousTotal) proposedView.append(node('p', 'Previous approved total · ' + amounts(comparison.previousTotal)));
++    if (comparison.delta) proposedView.append(node('p', 'Change from approved budget · ' + amounts(comparison.delta)));
++    if (comparison.previousContingencyBps !== null && comparison.previousContingencyBps !== view.contingencyBps) {
++      proposedView.append(node('p', 'Contingency changed from ' + (comparison.previousContingencyBps / 100) + '%.'));
++    }
++    const changes = node('ul');
++    for (const change of comparison.changes) {
++      const item = change.after ?? change.before;
++      const sceneName = view.scenes.find(scene => scene.id === item.sceneId)?.label ?? item.sceneId;
++      changes.append(node('li', sceneName + ' / ' + item.label + ' · ' + (!change.before ? 'added' : !change.after ? 'removed' : 'changed') +
++        ' · ' + (change.before?.amounts ? amounts(change.before.amounts) : 'unpriced') + ' → ' +
++        (change.after?.amounts ? amounts(change.after.amounts) : 'unpriced')));
++    }
++    if (comparison.changes.length) proposedView.append(node('h5', 'Changes by output'), changes);
++    if (result.proposalToken) {
++      reviewedProposal = { ...request, proposalToken: result.proposalToken, decisionId: crypto.randomUUID() };
++      const approveButton = button('Approve planning budget', () => void approve(reviewedProposal));
++      approveButton.disabled = Boolean(recoveryIntent);
++      proposedView.append(approveButton);
++    }
++    const expiries = view.lines.filter(line => line.quote).map(line => Date.parse(line.quote.expiresAt));
++    if (expiries.length) {
++      expiry = setTimeout(() => invalidate('A quote expired. Review the current forecast again.'),
++        Math.max(0, Math.min(2147483647, Math.min(...expiries) - Date.now())));
++    }
++  }
++
++  async function perform(fn, success, failure) {
++    if (closed || attempt) return;
++    const controller = new AbortController();
++    attempt = controller;
++    try {
++      const result = await fn(controller.signal);
++      if (attempt === controller) { attempt = null; success(result); }
++    } catch {
++      if (attempt === controller) { attempt = null; failure(); }
++    }
++  }
++  async function readHistory(refresh = false) {
++    if (refresh) invalidate();
++    await perform(signal => client.readProductionBudget(signal), result => {
++      record = result;
++      if (!initialized) {
++        const approved = record.history.at(-1);
++        if (approved) {
++          lines = structuredClone(approved.plan.lines);
++          contingency.value = String(approved.plan.contingencyBps / 100);
++        }
++        initialized = true;
++      }
++      choices(scene, record.scenes, 'Choose a scene');
++      drawLines();
++      if (!restoredControls && saved) {
++        scene.value = saved.sceneId ?? '';
++        selectedLine.value = saved.selectedId ?? '';
++        restoredControls = true;
++      }
++      drawHistory();
++      if (recoveryIntent) invalidate('Approval was interrupted. Retry the same decision to recover its status.');
++      else if (lines.length) void forecast();
++    }, () => { message.textContent = 'Budget history is unavailable for this film.'; });
++  }
++  async function forecast() {
++    if (!record || attempt || recoveryIntent) return;
++    if (!contingency.validity.valid) {
++      message.textContent = 'Choose a contingency from 0% to 100%, with at most two decimal places.';
++      return;
++    }
++    invalidate();
++    const request = { expectedRevision: record.revision, contingencyBps: Math.round(Number(contingency.value) * 100), lines: structuredClone(lines) };
++    await perform(signal => client.forecastProductionBudget(request, signal), result => drawForecast(result, request),
++      () => { message.textContent = 'Forecast unavailable. Reload budget history and review the current plan.'; });
++  }
++  async function approve(intent) {
++    if (!intent || attempt) return;
++    recoveryIntent = intent;
++    invalidate('Recording approval of this planning revision…', false);
++    await perform(signal => client.approveProductionBudget(intent, signal), result => {
++      recoveryIntent = null;
++      invalidate('Planning budget approved. No credits were reserved or charged.');
++      if (record && result.approved.revision === record.revision + 1) {
++        record = { ...record, revision: result.approved.revision, history: [...record.history, result.approved] };
++        drawHistory();
++      }
++      void readHistory();
++    }, () => {
++      invalidate('Approval could not be confirmed. Retry the same decision or reload budget history before approving a new revision.');
++      proposedView.append(button('Reload and review changes', () => { recoveryIntent = null; void readHistory(true); }));
++    });
++  }
++
++  contingency.oninput = () => { preserved = true; invalidate(); };
++  title.oninput = scene.onchange = selectedLine.onchange = () => { preserved = true; };
++  void readHistory();
++  return {
++    attach(request, quote) {
++      const line = lines.find(item => item.id === selectedLine.value);
++      if (!line || line.sceneId !== quote.sceneId) return false;
++      line.quote = { request: structuredClone(request), pin: quote.pin };
++      preserved = true;
++      invalidate('Quote attached to ' + line.label + '.');
++      drawLines();
++      return true;
++    },
++    snapshot() { return preserved || saved || recoveryIntent
++      ? { lines: structuredClone(lines), contingency: contingency.value, title: title.value, sceneId: scene.value,
++        selectedId: selectedLine.value, recoveryIntent: structuredClone(recoveryIntent) } : null; },
++    dispose() { closed = true; invalidate(); section.remove(); },
++  };
++}
 diff --git a/src/components/studio/mentor/creative-assets/ProductionWorkspaceClient.mjs b/src/components/studio/mentor/creative-assets/ProductionWorkspaceClient.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..003df231c4809ecfd50ddc999881716ff5a43393
+index 0000000000000000000000000000000000000000..230ec0d5dacc3f18822bbc8460c5dfa8fc26f55d
 --- /dev/null
 +++ b/src/components/studio/mentor/creative-assets/ProductionWorkspaceClient.mjs
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,52 @@
 +const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
 +export function createProductionWorkspaceClient({projectId,getToken,fetchImpl=globalThis.fetch,base=''}){
 + if(!id(projectId))throw Error('INVALID_PROJECT');
 + let disposed=false;const lifetime=new AbortController();
 + function assertActive(){if(disposed)throw Error("WORKSPACE_DISPOSED");}
-+ async function request(path,options={}){assertActive();const token=await getToken();assertActive();if(typeof token!=='string'||!token)throw Error('AUTH_REQUIRED');const response=await fetchImpl(base+path,{...options,signal:lifetime.signal,redirect:'error',cache:'no-store',headers:{...options.headers,Authorization:`Bearer ${token}`}});assertActive();if(!response.ok)throw Error(`REQUEST_DENIED_${response.status}`);return response;}
++ async function request(path,options={}){assertActive();const token=await getToken();assertActive();if(typeof token!=='string'||!token)throw Error('AUTH_REQUIRED');const response=await fetchImpl(base+path,{...options,signal:options.signal?AbortSignal.any([lifetime.signal,options.signal]):lifetime.signal,redirect:'error',cache:'no-store',headers:{...options.headers,Authorization:`Bearer ${token}`}});assertActive();if(!response.ok)throw Error(`REQUEST_DENIED_${response.status}`);return response;}
 + async function decode(response,kind){assertActive();const result=await response[kind]();assertActive();return result;}
-+ async function call(op,body){return decode(await request(`/production/${projectId}/${op}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),'json');}
-+ return Object.freeze({dispose(){disposed=true;lifetime.abort();},async ingest(kind,bytes){if(!['image','video','audio','script','subtitle'].includes(kind))throw Error('INVALID_KIND');return decode(await request(`/production/${projectId}/ingest/${kind}`,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:bytes}),'json');},saveDraft:i=>call('saveDraft',i),readDraft:i=>call('readDraft',i),registerAsset:i=>call('registerAsset',i),readAsset:i=>call('readAsset',i),appendVersion:i=>call('appendVersion',i),readVersion:i=>call('readVersion',i),saveCut:i=>call('saveCut',i),readCut:i=>call('readCut',i),selectVersion:i=>call('selectVersion',i),readSelection:i=>call('readSelection',i),readApproval:()=>call('readApproval',{}),renderStatus:i=>call('renderStatus',i),approveCut:i=>call('approveCut',i),withdrawApproval:i=>call('withdrawApproval',i),render:i=>call('render',i),recover:i=>call('recover',i),async assetPreview({familyId,versionId}){if(!id(familyId)||!id(versionId))throw Error("INVALID_VERSION");return decode(await request(`/production/${projectId}/assetPreview/${familyId}/${versionId}`),"blob");},async film(mode,{cutId,cutDigest,expectedRevision}){if(!['preview','download'].includes(mode)||!id(cutId)||!/^[a-f0-9]{64}$/.test(cutDigest)||!Number.isSafeInteger(expectedRevision)||expectedRevision<1)throw Error('INVALID_EXPORT');return decode(await request(`/private-film/${mode}/${projectId}/${cutId}?digest=${cutDigest}&revision=${expectedRevision}`),'blob');}});
++ async function call(op,body,signal){return decode(await request(`/production/${projectId}/${op}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal}),'json');}
++ async function analyzeRegeneration(input,signal){
++  const result=await call('analyzeRegeneration',input,signal);
++  if(result?.scope!=='selected-source-and-active-approved-cut'||result.projectId!==projectId||
++    result.source?.familyId!==input.familyId||result.source.versionId!==input.baseVersionId||
++    result.selectionRevision!==input.expectedSelectionRevision||result.approval?.revision!==input.expectedApprovalRevision||
++    !Array.isArray(result.approval.sourceSegments)||!Array.isArray(result.approval.otherFamilyVersionSegments)||
++    result.generationAuthorized!==false||result.pricing!=='unverified'||!/^[a-f0-9]{64}$/.test(result.analysisDigest)){
++   throw Error('REGENERATION_REVIEW_INVALID');
++  }
++  return result;
++ }
++ async function reviewGenerationPreparation(input,signal){
++  const result=await call('reviewGenerationPreparation',input,signal);
++  if(result?.projectId!==projectId||!/^[a-f0-9]{64}$/.test(result.preparationDigest)||
++    (input.expectedPreparationDigest===undefined?
++      result.generationAuthorized!==false||result.pricing!=='unverified'||result.technicalFeasibility!=='provider-unverified'||
++      result.source?.familyId!==input.impact.familyId||result.source?.versionId!==input.impact.baseVersionId||
++      result.approval?.revision!==input.impact.expectedApprovalRevision:
++      result.current!==true))throw Error('PREPARATION_REVIEW_INVALID');
++  return result;
++ }
++ async function reviewGenerationFailure(input,signal){
++  const result=await call('reviewGenerationFailure',input,signal);
++  if(result?.projectId!==projectId||result.preparationDigest!==input.preparation.expectedPreparationDigest||
++    result.generationAuthorized!==false||result.retryAuthorized!==false||result.chargeAuthorized!==false||
++    !Array.isArray(result.findings))throw Error('DIAGNOSIS_REVIEW_INVALID');
++  return result;
++ }
++ async function reviewGenerationQuote(input,signal){
++  const result=await call('reviewGenerationQuote',input,signal);
++  if(result?.projectId!==projectId||result.preparationDigest!==input.preparation.expectedPreparationDigest||
++    result.generationAuthorized!==false||result.reservationAuthorized!==false||result.chargeAuthorized!==false||
++    !Array.isArray(result.options))throw Error('QUOTE_REVIEW_INVALID');
++  return result;
++ }
++ async function budget(op,body,signal){
++  const result=await call(op,body,signal);
++  if(result?.generationAuthorized!==false||result.reservationAuthorized!==false||result.chargeAuthorized!==false){
++   throw Error('BUDGET_RESPONSE_INVALID');
++  }
++  return result;
++ }
++ return Object.freeze({dispose(){disposed=true;lifetime.abort();},async ingest(kind,bytes){if(!['image','video','audio','script','subtitle'].includes(kind))throw Error('INVALID_KIND');return decode(await request(`/production/${projectId}/ingest/${kind}`,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:bytes}),'json');},saveDraft:i=>call('saveDraft',i),readDraft:i=>call('readDraft',i),registerAsset:i=>call('registerAsset',i),readAsset:i=>call('readAsset',i),appendVersion:i=>call('appendVersion',i),readVersion:i=>call('readVersion',i),saveCut:i=>call('saveCut',i),readCut:i=>call('readCut',i),selectVersion:i=>call('selectVersion',i),readSelection:(i,signal)=>call('readSelection',i,signal),readApproval:signal=>call('readApproval',{},signal),analyzeRegeneration,reviewGenerationPreparation,reviewGenerationFailure,reviewGenerationQuote,readProductionBudget:signal=>budget('readProductionBudget',{},signal),forecastProductionBudget:(i,signal)=>budget('forecastProductionBudget',i,signal),approveProductionBudget:(i,signal)=>budget('approveProductionBudget',i,signal),renderStatus:i=>call('renderStatus',i),approveCut:i=>call('approveCut',i),withdrawApproval:i=>call('withdrawApproval',i),render:i=>call('render',i),recover:i=>call('recover',i),async assetPreview({familyId,versionId}){if(!id(familyId)||!id(versionId))throw Error("INVALID_VERSION");return decode(await request(`/production/${projectId}/assetPreview/${familyId}/${versionId}`),"blob");},async film(mode,{cutId,cutDigest,expectedRevision}){if(!['preview','download'].includes(mode)||!id(cutId)||!/^[a-f0-9]{64}$/.test(cutDigest)||!Number.isSafeInteger(expectedRevision)||expectedRevision<1)throw Error('INVALID_EXPORT');return decode(await request(`/private-film/${mode}/${projectId}/${cutId}?digest=${cutDigest}&revision=${expectedRevision}`),'blob');}});
 +}
 diff --git a/src/components/studio/mentor/creative-assets/ProductionWorkspaceController.mjs b/src/components/studio/mentor/creative-assets/ProductionWorkspaceController.mjs
 new file mode 100644
@@ -263,23 +1142,26 @@ index 0000000000000000000000000000000000000000..342ab060f3689d4b74b18c0819dfb112
 +}
 diff --git a/src/components/studio/mentor/creative-assets/ProductionWorkspaceReact.mjs b/src/components/studio/mentor/creative-assets/ProductionWorkspaceReact.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b35efa4ed60d3a589b0d67e533afd702bc7ff811
+index 0000000000000000000000000000000000000000..2cec7c4976a8d1975395385929e4b417daa65ec4
 --- /dev/null
 +++ b/src/components/studio/mentor/creative-assets/ProductionWorkspaceReact.mjs
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,19 @@
 +import {createProductionWorkspaceSession} from './ProductionWorkspaceSession.mjs';
 +import {mountProductionWorkspace} from './ProductionWorkspaceView.mjs';
 +// Inject the host's React instance; no independent authentication or React runtime.
 +export function createProductionWorkspaceReact(React,{mount=mountProductionWorkspace,fetchImpl,base=''}={}){
 + const {createElement,useRef,useLayoutEffect}=React;
-+ return function ProductionWorkspace({projectId,sessionId,getToken,authenticated}){
++ return function ProductionWorkspace({projectId,sessionId,getToken,authenticated,draftMemory}){
 +  const root=useRef(null);
 +  useLayoutEffect(()=>{
 +   if(authenticated!==true||!projectId||!sessionId||typeof getToken!=='function')return;
-+   const session=createProductionWorkspaceSession({mount:(controller,client)=>mount(root.current,controller,client),fetchImpl,base});
++   const session=createProductionWorkspaceSession({mount:(controller,client)=>mount(root.current,controller,client,{
++    resumeDraft:draftMemory?.get(projectId),
++    rememberDraft:record=>{if(record)draftMemory?.set(projectId,record);else draftMemory?.delete(projectId);},
++   }),fetchImpl,base});
 +   try{session.switchTo({projectId,sessionId,getToken});}catch(error){session.dispose();throw error;}
 +   return ()=>session.dispose();
-+  },[authenticated,projectId,sessionId,getToken]);
++  },[authenticated,projectId,sessionId,getToken,draftMemory]);
 +  return createElement('div',{ref:root});
 + };
 +}
@@ -305,20 +1187,23 @@ index 0000000000000000000000000000000000000000..2d7ab1e50386d4aba601f53309196de9
 +}
 diff --git a/src/components/studio/mentor/creative-assets/ProductionWorkspaceView.mjs b/src/components/studio/mentor/creative-assets/ProductionWorkspaceView.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..2d3ae2cf8d4b10931e26d438f31ac06e67c9818d
+index 0000000000000000000000000000000000000000..ad0e861b4cb8233770c846efd6536bfc591bbb75
 --- /dev/null
 +++ b/src/components/studio/mentor/creative-assets/ProductionWorkspaceView.mjs
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,98 @@
++import {mountProductionBudget} from './ProductionBudgetView.mjs';
++import {mountGenerationPreparation} from './GenerationPreparationReview.mjs';
++import {mountRegenerationImpactReview} from './RegenerationImpactReview.mjs';
 +import {createWorkspaceDraftSession} from './WorkspaceDraftSession.mjs';
 +import {createTimelineDraft} from './TimelineDraft.mjs';
 +// Browser DOM adapter; authentication remains in the injected client.
-+export function mountProductionWorkspace(root, controller, client){
++export function mountProductionWorkspace(root, controller, client, {resumeDraft,rememberDraft}={}){
 + let closed=false,busy=false,url=null,clips=[],selected=null; const draft=createTimelineDraft(); draft.load([]); let savedId=null; const persistent=createWorkspaceDraftSession(client); const el=(tag,text)=>{const n=document.createElement(tag);if(text)n.textContent=text;return n;};
 + const status=el('p');status.setAttribute('role','status');const timeline=el('ol');const preview=el('video');preview.controls=true;const controls=[];
 + const field=(label,value='')=>{const l=el('label',label+' '),i=el('input');i.value=value;l.append(i);root.append(l);controls.push(i);return i;};
 + root.replaceChildren(el('h2','Film editing workspace'));const cut=field('New or existing cut ID'),parent=field('Parent cut ID'),family=field('Asset family'),version=field('Asset version'),track=field('Track','video'),start=field('Timeline start ms','0'),inside=field('Source start ms','0'),out=field('Source end ms','1000'),revision=field('Approval revision','0'),selectionRevision=field('Selection revision','0'),draftId=field('Persistent draft ID'),jobRevision=field('Rendering approval revision','1');
 + function clearPreview(){preview.removeAttribute('src');if(url)URL.revokeObjectURL(url);url=null;}
-+ function draw(){clips=draft.snapshot();timeline.replaceChildren(...clips.map(c=>{const li=el('li'),b=el('button',`${c.track}: ${c.familyId}/${c.versionId} at ${c.startMs} ms (${c.inMs}–${c.outMs})`);b.type='button';b.onclick=()=>{if(closed||busy)return;selected=c.clipId;family.value=c.familyId;version.value=c.versionId;track.value=c.track;start.value=c.startMs;inside.value=c.inMs;out.value=c.outMs;};li.append(b);return li;}));}
++ function draw(){clips=draft.snapshot();timeline.replaceChildren(...clips.map(c=>{const li=el('li'),b=el('button',`${c.track}: ${c.familyId}/${c.versionId} at ${c.startMs} ms (${c.inMs}–${c.outMs})`);b.type='button';b.onclick=()=>{if(closed||busy)return;review.invalidate();selected=c.clipId;family.value=c.familyId;version.value=c.versionId;track.value=c.track;start.value=c.startMs;inside.value=c.inMs;out.value=c.outMs;};li.append(b);return li;}));}
 + const values=()=>({familyId:family.value,versionId:version.value,track:track.value,startMs:Number(start.value),inMs:Number(inside.value),outMs:Number(out.value)});
 + const requireSaved=()=>{if(draft.dirty()||!savedId||cut.value!==savedId)throw Error('SAVE_EXACT_CUT_FIRST');};
 + function button(label,fn){const b=el('button',label);controls.push(b);root.append(b);b.onclick=async()=>{if(closed||busy)return;busy=true;controls.forEach(x=>x.disabled=true);try{await fn();if(!closed)status.textContent='Completed: '+label+(['Check rendering status','Render approved cut','Recover rendering'].includes(label)?' — '+status.dataset.jobState:'');}catch(e){if(!closed)status.textContent=e.message==='DRAFT_REVISION_CONFLICT'
@@ -362,27 +1247,175 @@ index 0000000000000000000000000000000000000000..2d3ae2cf8d4b10931e26d438f31ac06e
 +  await client.appendVersion(identity);
 + });
 + const inspection=el('p'),assetDisplay=el('div');root.append(inspection,assetDisplay);
++ const preparationRoot=el('div');
++ const budgetRoot=el('div');
++ const budget=mountProductionBudget({root:budgetRoot,client,saved:resumeDraft?.budget});
++ const preparation=mountGenerationPreparation({root:preparationRoot,client,saved:resumeDraft?.preparation,attachBudget:budget.attach});
++ const initialPreparation=JSON.stringify(preparation.snapshot());
++ const review=mountRegenerationImpactReview({root,client,family,workspaceBusy:()=>busy,preparation});
++ root.append(preparationRoot,budgetRoot);
++ family.addEventListener('input',review.invalidate);
++ version.addEventListener('input',review.invalidate);
 + let assetUrl=null,assetElement=null;
 + function clearAssetPreview(){if(assetElement){assetElement.pause?.();assetElement.removeAttribute('src');assetElement.load?.();}assetDisplay.replaceChildren();if(assetUrl)URL.revokeObjectURL(assetUrl);assetUrl=null;assetElement=null;}
 + button('Preview asset version',async()=>{clearAssetPreview();const identity={familyId:family.value,versionId:version.value};const r=await client.readVersion(identity);if(closed)return;if(r.familyId!==identity.familyId||r.versionId!==identity.versionId||!['image','video','audio'].includes(r.kind))throw Error('PREVIEW_KIND_DENIED');const blob=await client.assetPreview(identity);if(closed)return;if(!(blob instanceof Blob)||!blob.size||blob.size>8*1024*1024)throw Error('PREVIEW_BYTES_INVALID');const n=el(r.kind==='image'?'img':r.kind);if(r.kind==='image')n.alt='Private creative asset preview';else n.controls=true;assetUrl=URL.createObjectURL(blob);assetElement=n;n.src=assetUrl;assetDisplay.append(n);});
 + button('Add inspected asset to timeline',addClip);
 + button('Close asset preview',clearAssetPreview);
 + button('Inspect asset version',async()=>{inspection.textContent='';const r=await client.readVersion({familyId:family.value,versionId:version.value});if(!closed)inspection.textContent=`Version ${r.familyId}/${r.versionId}: ${r.kind}, asset ${r.assetId}`;});
-+ button('Select asset version',async()=>{const r=await client.selectVersion({familyId:family.value,versionId:version.value,expectedRevision:Number(selectionRevision.value)});if(!closed)selectionRevision.value=r.revision;});
-+ button('Refresh selection',async()=>{const r=await client.readSelection({familyId:family.value});if(!closed)selectionRevision.value=r?.revision??0;});
-+ button('Refresh approval',async()=>{const r=await controller.refreshApproval();if(!closed)revision.value=r.revision;});
++ button('Select asset version',async()=>{review.invalidate();const r=await client.selectVersion({familyId:family.value,versionId:version.value,expectedRevision:Number(selectionRevision.value)});if(!closed)selectionRevision.value=r.revision;});
++ button('Refresh selection',async()=>{review.invalidate();const r=await client.readSelection({familyId:family.value});if(!closed)selectionRevision.value=r?.revision??0;});
++ button('Refresh approval',async()=>{review.invalidate();const r=await controller.refreshApproval();if(!closed)revision.value=r.revision;});
 + button('Check rendering status',async()=>{requireSaved();const r=await controller.renderStatus(Number(jobRevision.value));if(!closed)status.dataset.jobState=r.state;});
-+ button('Approve saved cut',async()=>{requireSaved();const r=await controller.approve(rev());if(!closed){revision.value=r.revision;jobRevision.value=r.revision;}});
-+ button('Withdraw approval',async()=>{clearPreview();const r=await controller.withdraw(rev());if(!closed)revision.value=r.revision;});
++ button('Approve saved cut',async()=>{review.invalidate();requireSaved();const r=await controller.approve(rev());if(!closed){revision.value=r.revision;jobRevision.value=r.revision;}});
++ button('Withdraw approval',async()=>{review.invalidate();clearPreview();const r=await controller.withdraw(rev());if(!closed)revision.value=r.revision;});
 + button('Render approved cut',async()=>{requireSaved();const r=await controller.render();if(!closed)status.dataset.jobState=r.state;});
 + button('Recover rendering',async()=>{requireSaved();const r=await controller.recover();if(!closed)status.dataset.jobState=r.state;});
 + button('Private preview',async()=>{requireSaved();const blob=await controller.film('preview');if(closed)return;clearPreview();url=URL.createObjectURL(blob);preview.src=url;});
 + button('Download film',async()=>{requireSaved();const blob=await controller.film('download');if(closed)return;const u=URL.createObjectURL(blob),a=el('a');a.href=u;a.download='film.mp4';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);});
-+ root.append(timeline,status,preview);return ()=>{closed=true;pendingImport=null;persistent.dispose();controller.dispose();clearAssetPreview();clearPreview();root.replaceChildren();};
++ if(resumeDraft?.timeline){
++  draft.resume(resumeDraft.timeline);savedId=resumeDraft.savedId;
++  const fields={cut,parent,family,version,track,start,inside,out,draftId};
++  for(const [name,input] of Object.entries(fields))input.value=resumeDraft.fields[name];
++  draw();
++ }
++ root.append(timeline,status,preview);return ()=>{
++ const preparationDraft=preparation.snapshot();
++ const savedPreparation=JSON.stringify(preparationDraft)!==initialPreparation?preparationDraft:resumeDraft?.preparation;
++ const savedTimeline=draft.dirty()?{savedId,timeline:draft.checkpoint(),
++  fields:Object.fromEntries(Object.entries({cut,parent,family,version,track,start,inside,out,draftId})
++   .map(([name,input])=>[name,input.value]))}:null;
++ const budgetDraft=budget.snapshot();
++ closed=true;review.dispose();preparation.dispose();budget.dispose();pendingImport=null;
++ rememberDraft?.(savedTimeline||savedPreparation||budgetDraft?{...savedTimeline,preparation:savedPreparation,budget:budgetDraft}:null);
++ persistent.dispose();controller.dispose();clearAssetPreview();clearPreview();root.replaceChildren();};
++}
+diff --git a/src/components/studio/mentor/creative-assets/RegenerationImpactReview.mjs b/src/components/studio/mentor/creative-assets/RegenerationImpactReview.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..488e2501f36e9052b2effea7221a7bc8d7d0c9f1
+--- /dev/null
++++ b/src/components/studio/mentor/creative-assets/RegenerationImpactReview.mjs
+@@ -0,0 +1,118 @@
++const EXPIRED = 'Review expired. Review again using the current selection and approval.';
++const SESSION_REQUIRED = 'Sign in with access to this film, then review again.';
++const RECHECK_MS = 3000;
++const REQUEST_MS = 5000;
++
++export function mountRegenerationImpactReview({ root, client, family, workspaceBusy, preparation }) {
++  const doc = root.ownerDocument;
++  const view = doc.defaultView;
++  const element = (tag, text) => {
++    const node = doc.createElement(tag);
++    node.textContent = text ?? '';
++    return node;
++  };
++  const section = element('section');
++  section.setAttribute('aria-label', 'Regeneration impact review');
++  const button = element('button', 'Review regeneration impact');
++  button.type = 'button';
++  const message = element('p');
++  message.setAttribute('aria-live', 'polite');
++  const details = element('div');
++  section.append(element('h3', 'Regeneration impact review'),
++    element('p', 'This review describes the active approved cut. It gives no generation approval.'),
++    element('p', 'Pricing is unverified. Generation is disabled.'), button, message, details);
++  root.append(section);
++
++  let current = null;
++  let pending = null;
++  let timer;
++  function clear(text = EXPIRED) {
++    clearTimeout(timer);
++    pending?.abort();
++    pending = null;
++    current = null;
++    preparation.bind(null);
++    button.disabled = false;
++    details.replaceChildren();
++    message.textContent = text;
++  }
++  function invalidate() {
++    if (current || pending) clear();
++  }
++  function segments(title, entries) {
++    const list = element('ul');
++    list.setAttribute('aria-label', title);
++    for (const segment of entries) {
++      list.append(element('li', `${segment.versionId} · ${segment.track} at ${segment.startMs} ms · source ${segment.inMs}–${segment.outMs} ms`));
++    }
++    return [element('h4', title), entries.length ? list : element('p', 'None in the active approved cut.')];
++  }
++  function draw({ source, approval }) {
++    const selected = element('p', `Selected source version: ${source.versionId}`);
++    const familyLabel = element('p', `Asset family: ${source.familyId}`);
++    details.replaceChildren(selected, familyLabel, ...(approval.cutId === null
++      ? [element('p', 'There is no active approved cut.')]
++      : [element('p', `Approved cut: ${approval.cutId}`),
++        ...segments('Affected approved segments', approval.sourceSegments),
++        ...segments('Other family versions in the approved cut', approval.otherFamilyVersionSegments)]));
++  }
++  async function read(recheck = false) {
++    if (pending || (recheck && !current) || (!recheck && workspaceBusy())) return;
++    if (!recheck) clear('Checking the current selection and approval…');
++    clearTimeout(timer);
++    const attempt = new AbortController();
++    pending = attempt;
++    button.disabled = true;
++    const expiry = setTimeout(() => { if (pending === attempt) clear(); }, REQUEST_MS);
++    try {
++      let input = current?.input;
++      if (!recheck) {
++        const familyId = family.value;
++        if (!/^[A-Za-z0-9_-]{1,128}$/.test(familyId)) return clear('Enter an asset family to review.');
++        const [selection, approval] = await Promise.all([
++          client.readSelection({ familyId }, attempt.signal), client.readApproval(attempt.signal),
++        ]);
++        if (pending !== attempt) return;
++        if (!selection) return clear('Select a version for this asset family to review its impact.');
++        input = { familyId, baseVersionId: selection.versionId,
++          expectedSelectionRevision: selection.revision, expectedApprovalRevision: approval.revision };
++      }
++      const impact = await client.analyzeRegeneration(input, attempt.signal);
++      if (pending !== attempt) return;
++      if (recheck && impact.analysisDigest !== current.digest) return clear();
++      if (!recheck) {
++        draw(impact);
++        preparation.bind({ ...input, expectedAnalysisDigest: impact.analysisDigest });
++      } else {
++        void preparation.revalidate();
++      }
++      current = { input, digest: impact.analysisDigest };
++      message.textContent = '';
++      timer = setTimeout(revalidate, RECHECK_MS);
++    } catch (error) {
++      if (pending === attempt) clear(['AUTH_REQUIRED', 'REQUEST_DENIED_401', 'REQUEST_DENIED_403'].includes(error.message)
++        ? SESSION_REQUIRED : EXPIRED);
++    } finally {
++      clearTimeout(expiry);
++      if (pending === attempt) {
++        pending = null;
++        button.disabled = false;
++      }
++    }
++  }
++  function revalidate() { if (doc.visibilityState !== 'hidden') void read(true); }
++  function onVisibility() {
++    if (doc.visibilityState === 'hidden') invalidate();
++    else revalidate();
++  }
++  button.onclick = () => read();
++  view.addEventListener('focus', revalidate);
++  doc.addEventListener('visibilitychange', onVisibility);
++  return { invalidate, dispose() {
++    clear('');
++    button.onclick = null;
++    view.removeEventListener('focus', revalidate);
++    doc.removeEventListener('visibilitychange', onVisibility);
++    section.remove();
++  } };
 +}
 diff --git a/src/components/studio/mentor/creative-assets/TimelineDraft.mjs b/src/components/studio/mentor/creative-assets/TimelineDraft.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..99b04bc9f22fb5f380d7a4d8dab7b53fca1ddf4c
+index 0000000000000000000000000000000000000000..15e90dcb542d95ed8476e93eff12eaa9609de1f1
 --- /dev/null
 +++ b/src/components/studio/mentor/creative-assets/TimelineDraft.mjs
 @@ -0,0 +1,10 @@
@@ -394,7 +1427,7 @@ index 0000000000000000000000000000000000000000..99b04bc9f22fb5f380d7a4d8dab7b53f
 + function validate(next){const ids=new Set();if(next.length>1000)throw Error('CLIP_LIMIT');for(const c of next){if(!c||![c.clipId,c.familyId,c.versionId].every(id)||ids.has(c.clipId)||!['video','audio'].includes(c.track)||![c.startMs,c.inMs,c.outMs,c.startMs+c.outMs-c.inMs].every(ms)||c.outMs<=c.inMs)throw Error('INVALID_CLIP');ids.add(c.clipId);}const video=next.filter(c=>c.track==='video').sort((a,b)=>a.startMs-b.startMs);if(video.some((c,i)=>i&&c.startMs<video[i-1].startMs+video[i-1].outMs-video[i-1].inMs))throw Error('VIDEO_OVERLAP');return next;}
 + const clean=c=>({clipId:c.clipId,familyId:c.familyId,versionId:c.versionId,track:c.track,startMs:c.startMs,inMs:c.inMs,outMs:c.outMs});
 + function commit(next){clips=validate(next.map(clean));return snapshot();}
-+ return Object.freeze({snapshot,restore(){return commit(JSON.parse(baseline));},dirty:()=>JSON.stringify(clips)!==baseline,load(next){commit(next);baseline=JSON.stringify(clips);},add(c){return commit([...clips,c]);},update(clipId,patch){if(!clips.some(c=>c.clipId===clipId))throw Error('CLIP_NOT_FOUND');return commit(clips.map(c=>c.clipId===clipId?{...c,...patch,clipId}:c));},remove(clipId){if(!clips.some(c=>c.clipId===clipId))throw Error('CLIP_NOT_FOUND');return commit(clips.filter(c=>c.clipId!==clipId));}});
++ return Object.freeze({snapshot,checkpoint:()=>({clips:snapshot(),baseline:JSON.parse(baseline)}),resume(saved){const restoredBaseline=validate(saved.baseline.map(clean));commit(saved.clips);baseline=JSON.stringify(restoredBaseline);},restore(){return commit(JSON.parse(baseline));},dirty:()=>JSON.stringify(clips)!==baseline,load(next){commit(next);baseline=JSON.stringify(clips);},add(c){return commit([...clips,c]);},update(clipId,patch){if(!clips.some(c=>c.clipId===clipId))throw Error('CLIP_NOT_FOUND');return commit(clips.map(c=>c.clipId===clipId?{...c,...patch,clipId}:c));},remove(clipId){if(!clips.some(c=>c.clipId===clipId))throw Error('CLIP_NOT_FOUND');return commit(clips.filter(c=>c.clipId!==clipId));}});
 +}
 diff --git a/src/components/studio/mentor/creative-assets/WorkspaceDraftSession.mjs b/src/components/studio/mentor/creative-assets/WorkspaceDraftSession.mjs
 new file mode 100644

@@ -6,10 +6,13 @@ import {getStructuredAIProviderConfig,transportTargetFromConfig} from '../ai/Str
 
 const workflow=await readFile(new URL('../.github/workflows/verify-studio-genuine-clerk-development.yml',import.meta.url),'utf8');
 assert.match(workflow,/environment: studio-clerk-development/);
-assert.match(workflow,/branches: \[verify\/christmas-studio-backend-authority, verify\/studio-atomic-creator-decisions\]/);
+assert.match(workflow,/branches: \[verify\/christmas-studio-backend-authority\]/);
 assert.match(workflow,/git -C frontend apply --index --binary/);
-assert.match(workflow,/c8b22008d11feb95a6cc50fd55bd7e8ac1d5af86/);
+assert.match(workflow,/e85dfac38f2332beaac351582372b74d7d89152c/);
+assert.match(workflow,/323e9e1e246ba6ca9756f6deade8cbb1b65b89f8/);
 assert.match(workflow,/STUDIO_AI_PROVIDER_TEST: 'false'/);
+assert.match(workflow,/STUDIO_PRODUCTION_BUDGET_CLERK: 'true'/);
+assert.match(workflow,/mongodb:\/\/127\.0\.0\.1:27017\/studio_genuine_application\?replicaSet=rs0/);
 assert.doesNotMatch(workflow,/api\.openai\.com|IBAND_AI_API_KEY|studio-ai-development/);
 const source=await readFile(new URL('./verify-studio-genuine-clerk-application.mjs',import.meta.url),'utf8');
 assert.match(source,/verifyGatedConnectivity\(\)/);

@@ -15,7 +15,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 32
       - name: Verify exact application tree for Christmas acceptance
         if: github.ref == 'refs/heads/verify/christmas-studio-backend-authority'
         run: bash scripts/verify-studio-publication-tree.sh "$GITHUB_SHA"
@@ -55,7 +55,9 @@ jobs:
           git -C frontend checkout --detach FETCH_HEAD
           test "$(git -C frontend rev-parse HEAD)" = 380cae2c893a5bd3bff74092a5a3348fd26fb560
           git -C frontend apply --index --binary "$GITHUB_WORKSPACE/scripts/studio-acceptance-frontend.patch"
-          test "$(git -C frontend write-tree)" = 06802a10826838b43db4e9343c0e2930ea2d564a
+          test "$(git -C frontend write-tree)" = e85dfac38f2332beaac351582372b74d7d89152c
+          test "$(git -C frontend hash-object -t commit --stdin < "$GITHUB_WORKSPACE/scripts/studio-acceptance-frontend.commit")" = 323e9e1e246ba6ca9756f6deade8cbb1b65b89f8
+          test "$(sed -n '1s/^tree //p' "$GITHUB_WORKSPACE/scripts/studio-acceptance-frontend.commit")" = "$(git -C frontend write-tree)"
       - name: Install browser and frontend dependencies
         run: |
           npm ci --prefix frontend --ignore-scripts --no-audit --no-fund
@@ -70,6 +72,11 @@ jobs:
         env:
           MOVIE_MENTOR_ISOLATED_MONGO_URI: mongodb://127.0.0.1:27017/studio_browser_acceptance?replicaSet=rs0
           STUDIO_CREATIVE_ASSETS_PHYSICAL: 'true'
+          STUDIO_REGENERATION_REVIEW_PHYSICAL: 'true'
+          STUDIO_GENERATION_PREPARATION_PHYSICAL: 'true'
+          STUDIO_GENERATION_DIAGNOSIS_PHYSICAL: 'true'
+          STUDIO_GENERATION_QUOTE_PHYSICAL: 'true'
+          STUDIO_PRODUCTION_BUDGET_PHYSICAL: 'true'
         run: |
           set -o pipefail
           log="$(mktemp)"

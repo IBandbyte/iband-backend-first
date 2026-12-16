@@ -1,3 +1,4 @@
+import {assertBudgetAuthoritiesDenied,budgetRequest,seedHistoricalBudget,verifyReopenedBudget} from './verify-studio-production-budget-clerk-witness.mjs';
 import {verifyCountedApplication} from './verify-studio-counted-application.mjs';
 import {createCreativeAssetAcceptanceMediaRoot,prepareCreativeAssetBrowserCollections,verifyCreativeAssetsInBrowser} from './verify-studio-creative-assets-browser.mjs';
 import {saveStudioAcceptanceCreativeWork,assertStudioAcceptanceCreativeWork} from './verify-studio-creative-work-witness.mjs';
@@ -961,6 +962,28 @@ export function ClerkProvider({children,publishableKey}){
  assert.equal((await(await request('/studio/read',{origin,authorization:'Bearer '+foreignBrowserToken},{projectId:filmA})).json()).ok,false);
  console.log('GREEN APPLICATION_STUDIO_FRESH_BROWSER_CONTINUES_EXACT_HISTORY_AND_DENIES_SIGNOUT_AND_FOREIGN_SESSION');
  console.log('GREEN APPLICATION_STUDIO_BROWSER_LOST_SETTLEMENT_HTTP_ACK_RECOVERS_EXACT_RECEIPT');
+
+ if(assets&&process.env.STUDIO_PRODUCTION_BUDGET_PHYSICAL==='true'){
+  const fixture=await seedHistoricalBudget({db,projectId:filmA,ownerId:principalId});
+  const requestBudget=budgetRequest({base,origin,projectId:filmA});
+  const budgetBefore=await db.collection('projects').findOne({_id:filmA,ownerId:principalId});
+  const entitlementBefore=await entitlements.findOne({principalId});
+  const reservationsBefore=await db.collection('movie_mentor_inference_spend_reservation').find({principalId}).sort({_id:1}).toArray();
+  const callsBefore=provider.providerRequests.length;
+  await assertBudgetAuthoritiesDenied(requestBudget,foreignBrowserToken,403,fixture.line);
+  await assertBudgetAuthoritiesDenied(requestBudget,null,401,fixture.line);
+  await freshPage.getByRole('button',{name:'Sign out test session'}).click();
+  await freshLocked.waitFor();
+  await freshPage.getByRole('button',{name:'Authenticate fresh test session'}).click();
+  await freshPage.getByRole('button',{name:'Release test credential'}).click();
+  await freshPage.waitForFunction(id=>document.querySelector('[aria-label="Selected film identity"]')?.textContent===id,filmA);
+  await verifyReopenedBudget({page:freshPage,request:requestBudget,credential:freshToken,fixture});
+  assert.deepEqual(await db.collection('projects').findOne({_id:filmA,ownerId:principalId}),budgetBefore);
+  assert.deepEqual(await entitlements.findOne({principalId}),entitlementBefore);
+  assert.deepEqual(await db.collection('movie_mentor_inference_spend_reservation').find({principalId}).sort({_id:1}).toArray(),reservationsBefore);
+  assert.equal(provider.providerRequests.length,callsBefore);
+  console.log('GREEN APPLICATION_PRODUCTION_BUDGET_CLERK_WITNESS_REHEARSED_WITH_SYNTHETIC_AUTH');
+ }
 
 
 

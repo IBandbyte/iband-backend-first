@@ -20,7 +20,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 32
       - name: Verify exact integrated backend and acceptance overlay
         run: bash scripts/verify-studio-publication-tree.sh "$GITHUB_SHA"
       - uses: actions/setup-node@v4
@@ -31,6 +31,7 @@ jobs:
           node --check scripts/check-studio-development-ai-provider.mjs
           node --check scripts/verify-studio-genuine-clerk-development.mjs
           node --check scripts/verify-studio-genuine-clerk-application.mjs
+          node --check scripts/verify-studio-production-budget-clerk-witness.mjs
       - run: python3 -c "import sqlite3"
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
@@ -81,7 +82,9 @@ jobs:
           git -C frontend checkout --detach FETCH_HEAD
           test "$(git -C frontend rev-parse HEAD)" = 380cae2c893a5bd3bff74092a5a3348fd26fb560
           git -C frontend apply --index --binary "$GITHUB_WORKSPACE/scripts/studio-acceptance-frontend.patch"
-          test "$(git -C frontend write-tree)" = 06802a10826838b43db4e9343c0e2930ea2d564a
+          test "$(git -C frontend write-tree)" = e85dfac38f2332beaac351582372b74d7d89152c
+          test "$(git -C frontend hash-object -t commit --stdin < "$GITHUB_WORKSPACE/scripts/studio-acceptance-frontend.commit")" = 323e9e1e246ba6ca9756f6deade8cbb1b65b89f8
+          test "$(sed -n '1s/^tree //p' "$GITHUB_WORKSPACE/scripts/studio-acceptance-frontend.commit")" = "$(git -C frontend write-tree)"
       - name: Install actual frontend dependencies
         run: npm ci --prefix frontend --ignore-scripts --no-audit --no-fund
       - name: Verify genuine services through actual application
@@ -95,6 +98,7 @@ jobs:
           STUDIO_CLERK_TEST_USER_ID: ${{ secrets.STUDIO_CLERK_TEST_USER_ID }}
           STUDIO_AI_PROVIDER_TEST: 'false'
           STUDIO_CREATIVE_ASSETS_PHYSICAL: 'true'
+          STUDIO_PRODUCTION_BUDGET_CLERK: 'true'
           STUDIO_CLERK_FOREIGN_TEST_USER_ID: ${{ secrets.STUDIO_CLERK_FOREIGN_TEST_USER_ID }}
           MOVIE_MENTOR_ISOLATED_MONGO_URI: mongodb://127.0.0.1:27017/studio_genuine_application?replicaSet=rs0
         run: node scripts/verify-studio-genuine-clerk-application.mjs
