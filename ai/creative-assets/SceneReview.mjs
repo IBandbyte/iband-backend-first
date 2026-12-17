@@ -9,11 +9,25 @@ const versionIdentity = clip => ({
   startMs: clip.startMs, inMs: clip.inMs, outMs: clip.outMs,
 });
 
+function pacingAdvice(intent, sample) {
+  if (!intent) return null;
+  if (intent === 'hold-reaction') {
+    return sample.signals.still
+      ? 'Play through the reaction into the next beat. Keep the hold if the expression carries it. Check for frozen motion during the pause.'
+      : 'Watch the reaction through to the next beat. Keep the shot long enough for the expression to register.';
+  }
+  return sample.signals.still
+    ? 'Play across the still interval. If the action loses momentum, try a tighter trim or a moving replacement.'
+    : 'Play across the cut and check whether the action carries smoothly into the next beat.';
+}
+
 export function createSceneReview({cuts, versions, approvals, inspection, verifySource}) {
   const signingKey = randomBytes(32);
   let reviewing = false;
 
   async function context(input) {
+    check(input.pacingIntent === undefined || ['hold-reaction','sustain-motion'].includes(input.pacingIntent),
+        'SCENE_REVIEW_INVALID_PACING_INTENT');
     const {actor,projectId,cutId,cutDigest,clipId} = input;
     check(id(clipId) && hash(cutDigest), 'SCENE_REVIEW_IDENTITY_REQUIRED');
     const cut = await cuts.read({actor,projectId,cutId});
@@ -47,7 +61,7 @@ export function createSceneReview({cuts, versions, approvals, inspection, verify
     check(hash(input.sessionBinding), 'SHOT_REVISION_SESSION_REQUIRED');
     return createHmac('sha256',signingKey).update(JSON.stringify([
       input.actor,input.projectId,input.sessionBinding,state.cut.cutId,state.cut.cutDigest,state.shot.clipId,
-      input.alternativeCutId,replacement.digest,input.replacementInMs,state.approval.revision,expiry,
+      input.alternativeCutId,replacement.digest,input.replacementInMs,state.approval.revision,expiry,input.pacingIntent,
     ])).digest();
   }
 
@@ -85,7 +99,7 @@ export function createSceneReview({cuts, versions, approvals, inspection, verify
 
       const findings = [];
       if (video.signals.dark) findings.push('Dark frames detected. Check the intended exposure or trim the dark section.');
-      if (video.signals.still) findings.push('A still interval was detected. Check whether the hold is intentional.');
+      if (video.signals.still) findings.push(input.pacingIntent ? 'A still interval was detected in the original sample.' : 'A still interval was detected. Check whether the hold is intentional.');
       if (!layers.length) findings.push('No separate audio clip covers this sample. Add or extend a timeline audio clip if sound is intended.');
       else {
         let covered=video.sample.startMs;
@@ -119,10 +133,12 @@ export function createSceneReview({cuts, versions, approvals, inspection, verify
         }
         const expiry=Date.now()+300000;
         proposal = {alternativeCutId:input.alternativeCutId,replacement:candidate,
+          pacingAdvice:pacingAdvice(input.pacingIntent,candidate),
           confirmation:expiry+'.'+signature(input,state,version,expiry).toString('hex')};
       }
       check((await approvals.read(input)).revision===approval.revision,'SCENE_REVIEW_APPROVAL_CHANGED');
-      return {projectId,cutId:cut.cutId,cutDigest:cut.cutDigest,video,audio,neighbors:sides,findings,proposal,
+      return {pacingIntent:input.pacingIntent ?? null,pacingAdvice:pacingAdvice(input.pacingIntent,video),
+        projectId,cutId:cut.cutId,cutDigest:cut.cutDigest,video,audio,neighbors:sides,findings,proposal,
         approval:{revision:approval.revision,cutId:approval.cutId},generationAuthorized:false};
     } finally {
       reviewing = false;

@@ -21,7 +21,8 @@ export async function verifySceneRevision({root,base,media,owner,film,family,pos
   await importVersion(audio,'audio','anullsrc=r=48000:cl=stereo');
   const clip=(clipId,versionId,startMs,track='video')=>({clipId,familyId:family,versionId,track,startMs,inMs:0,outMs:800});
   const cut=await ok('saveCut',{cutId:'scene-original',clips:[
-    clip('revision-shot',original,0),clip('neighbor-shot','earlier-version',800),clip('sound-bed',audio,0,'audio'),
+    clip('opening-shot','earlier-version',0),clip('revision-shot',original,800),
+    clip('neighbor-shot','earlier-version',1600),clip('sound-bed',audio,800,'audio'),
   ]});
   const approval=await ok('readApproval',{});
   const approved=await ok('approveCut',{cutId:cut.cutId,cutDigest:cut.cutDigest,expectedRevision:approval.revision});
@@ -32,9 +33,9 @@ export async function verifySceneRevision({root,base,media,owner,film,family,pos
   const scene=await ok('reviewScene',request);
   assert.equal(scene.generationAuthorized,false);
   assert.equal(scene.proposal,null);
-  assert.deepEqual(scene.video.sample,{startMs:0,endMs:800});
+  assert.deepEqual(scene.video.sample,{startMs:800,endMs:1600});
   assert.deepEqual(scene.video.signals,{dark:true,still:true});
-  assert.equal(scene.neighbors[0].clipId,'neighbor-shot');
+  assert.deepEqual(scene.neighbors.map(clip=>clip.clipId),['opening-shot','neighbor-shot']);
   assert.equal(scene.neighbors[0].gapMs,0);
   assert.deepEqual(scene.audio[0].signals,{silence:true});
   assert.ok(scene.findings.some(text=>text.includes('room tone')));
@@ -51,8 +52,16 @@ export async function verifySceneRevision({root,base,media,owner,film,family,pos
     assert.equal((await post('reviewScene',{...revision,...change})).status,409);
   }
   const proposed=await ok('reviewScene',revision);
-  assert.deepEqual(proposed.proposal.replacement.sample,{startMs:0,endMs:800});
+  assert.deepEqual(proposed.proposal.replacement.sample,{startMs:800,endMs:1600});
   assert.ok(proposed.findings.some(text=>text.includes('framing and motion')));
+  const directed=await ok('reviewScene',{...revision,pacingIntent:'hold-reaction'});
+  assert.deepEqual(directed.video,proposed.video);
+  assert.match(directed.pacingAdvice,/Keep the hold/);
+  assert.match(directed.proposal.pacingAdvice,/expression to register/);
+  assert.equal((await post('reviewScene',{...request,pacingIntent:'guess'})).status,409);
+  for(const direction of [{},{pacingIntent:'sustain-motion'}]){
+    assert.equal((await post('saveShotRevision',{...revision,...direction,confirmation:directed.proposal.confirmation})).status,409);
+  }
   const confirmed={...revision,confirmation:proposed.proposal.confirmation};
   for(const [body,options,status] of [
     [revision,{},409],[{...confirmed,alternativeCutId:'retargeted-cut'},{},409],
@@ -89,7 +98,7 @@ export async function verifySceneRevision({root,base,media,owner,film,family,pos
     const cutField=page.getByLabel('New or existing cut ID',{exact:true});
     await cutField.fill(cut.cutId);
     await page.getByRole('button',{name:'Load cut',exact:true}).click();
-    await page.getByRole('button',{name:new RegExp(original+' at 0 ms')}).click();
+    await page.getByRole('button',{name:new RegExp(original+' at 800 ms')}).click();
     const review=page.getByRole('region',{name:'Scene and shot review'});
     await review.getByRole('button',{name:'Review selected shot',exact:true}).click();
     await review.getByText(/Dark frames detected/).waitFor();
@@ -99,6 +108,20 @@ export async function verifySceneRevision({root,base,media,owner,film,family,pos
     await review.getByLabel('New revision cut ID').fill(revision.alternativeCutId);
     await review.getByRole('button',{name:'Review shot replacement'}).click();
     const confirm=review.getByRole('button',{name:'Confirm and save alternative cut'});
+    await confirm.waitFor();
+    const pacing=review.getByLabel('Pacing intent');
+    await pacing.selectOption('hold-reaction');
+    assert.equal(await confirm.count(),0);
+    await review.getByRole('button',{name:'Review shot replacement'}).click();
+    await review.getByText(/Keep the hold if the expression/).waitFor();
+    await review.getByText(/long enough for the expression to register/).waitFor();
+    await page.getByRole('button',{name:/earlier-version at 0 ms/}).click();
+    assert.equal(await pacing.inputValue(),'');
+    await page.getByRole('button',{name:new RegExp(original+' at 800 ms')}).click();
+    assert.equal(await pacing.inputValue(),'hold-reaction');
+    await pacing.selectOption('sustain-motion');
+    await review.getByRole('button',{name:'Review shot replacement'}).click();
+    await review.getByText(/If the action loses momentum/).waitFor();
     await confirm.waitFor();
     assert.equal((await post('readCut',{cutId:revision.alternativeCutId})).status,409);
     await review.getByLabel('Replacement source start (ms)').fill('120');
@@ -113,16 +136,18 @@ export async function verifySceneRevision({root,base,media,owner,film,family,pos
     await review.getByText('Alternative cut scene-revision saved.',{exact:false}).waitFor();
     assert.deepEqual(await ok('saveShotRevision',written.request().postDataJSON()),alternative);
     assert.equal(alternative.parentCutId,cut.cutId);
-    assert.deepEqual(alternative.clips.slice(1),cut.clips.slice(1));
-    const alternateShot=alternative.clips[0];
+    const protectedClips=clips=>clips.filter(clip=>clip.clipId!=='revision-shot');
+    assert.deepEqual(protectedClips(alternative.clips),protectedClips(cut.clips));
+    const alternateShot=alternative.clips.find(clip=>clip.clipId==='revision-shot');
     assert.deepEqual([alternateShot.clipId,alternateShot.startMs,alternateShot.inMs,alternateShot.outMs,alternateShot.versionId],
-      ['revision-shot',0,160,960,replacement]);
+      ['revision-shot',800,160,960,replacement]);
     assert.deepEqual(await ok('readCut',{cutId:cut.cutId}),cut);
     assert.deepEqual(await ok('readApproval',{}),unchangedApproval);
     assert.equal((await post('render',{cutId:alternative.cutId,cutDigest:alternative.cutDigest,expectedRevision:unchangedApproval.revision})).status,409);
     assert.deepEqual(await snapshotMedia(),beforeMedia);
     assert.deepEqual(await snapshotSpend(),spend);
     assert.deepEqual(outside,[]);
+    console.log('GREEN SCENE_PACING_INTENT_DISTINCT_ADVICE_SHOT_SCOPE_AND_BOUND_CONFIRMATION');
     console.log('GREEN SHOT_REVISION_CHROMIUM_EXPLICIT_CONFIRMATION_PRESERVES_SOURCE_AUDIO_AND_APPROVAL');
     await cutField.fill(alternative.cutId);
     await page.getByRole('button',{name:'Load cut',exact:true}).click();
