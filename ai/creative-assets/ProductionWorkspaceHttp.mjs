@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {createPrivateFilmHttp} from './PrivateFilmHttp.mjs';
 const valid=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
-export function createProductionWorkspaceHttp({authenticate,authorize,cuts,selections,approvals,jobs,recovery,assets,versions,previewAsset,ingest,drafts,regeneration,preparation,failureReview,quoteReview,budget,strict=false}){
+export function createProductionWorkspaceHttp({authenticate,authorize,cuts,selections,approvals,jobs,recovery,assets,versions,previewAsset,ingest,drafts,regeneration,preparation,failureReview,quoteReview,budget,sceneReview,strict=false}){
  const delivery=createPrivateFilmHttp({authenticate,recovery,authorize,strict});
  const operations={...(drafts?{saveDraft:i=>drafts.save(i),readDraft:i=>drafts.read(i)}:{}),registerAsset:i=>assets.register(i),readAsset:i=>assets.read(i),appendVersion:i=>versions.append(i),readVersion:i=>versions.read(i),saveCut:i=>cuts.save(i),readCut:i=>cuts.read(i),selectVersion:i=>selections.select(i),readSelection:i=>selections.read(i),readApproval:i=>approvals.read(i),renderStatus:i=>jobs.status(i),approveCut:i=>approvals.approve(i),withdrawApproval:i=>approvals.withdraw(i),render:i=>jobs.execute(i),recover:i=>recovery.recover(i)};
  const reviewOperations=regeneration?{
@@ -15,6 +15,10 @@ export function createProductionWorkspaceHttp({authenticate,authorize,cuts,selec
   if(!credential)throw Error('QUOTE_SESSION_REQUIRED');
   const sessionBinding=createHash('sha256').update('media-quote-session-v1\0').update(credential).digest('hex');
   return {...input,sessionBinding};
+ }
+ if(sceneReview){
+  reviewOperations.reviewScene=(input,req)=>sceneReview.review(credentialBound(input,req));
+  reviewOperations.saveShotRevision=(input,req)=>sceneReview.save(credentialBound(input,req),async()=>await authenticate(req)===input.actor);
  }
  if(quoteReview)reviewOperations.reviewGenerationQuote=(input,req)=>quoteReview.review(credentialBound(input,req));
  if(budget){

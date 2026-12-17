@@ -1,3 +1,4 @@
+import {verifySceneRevision} from './verify-scene-revision-witness.mjs';
 import {createProductionBudgetProjectStore} from '../ai/creative-assets/ProductionBudgetProjectStore.mjs';
 import {verifyPhysicalBudget} from './verify-production-budget-witness.mjs';
 import assert from 'node:assert/strict';
@@ -44,6 +45,7 @@ const dbRoot=await mkdtemp(join(root,'mongo-'));
 const media=await mkdtemp(join(root,'media-'));
 const databasePort=await port();
 const budgeting=process.env.STUDIO_PRODUCTION_BUDGET_PHYSICAL==='true';
+const sceneReviews=process.env.STUDIO_SCENE_REVIEW_PHYSICAL==='true';
 const child=spawn(mongo,['--bind_ip','127.0.0.1','--port',String(databasePort),'--dbpath',dbRoot,
  ...(budgeting?['--replSet','budgetFixture','--oplogSize','16']:[]),'--wiredTigerCacheSizeGB','0.25','--wiredTigerEngineConfigString','log=(file_max=10MB)'],{stdio:'ignore'});
 const exited=once(child,'exit');
@@ -142,7 +144,7 @@ try{
   return project?{project,scenes:project.state.scenes,...(project.productionBudget??{revision:0,history:[]})}:null;
  }}):undefined;
  let bundle;
- if(quotes){
+ if(quotes||sceneReviews){
   const frontend=resolve('frontend');
   const requireFrontend=createRequire(join(frontend,'package.json'));
   const {build}=requireFrontend('esbuild');
@@ -655,6 +657,17 @@ try{
  assert.equal(escaped,0);
  assert.deepEqual(await snapshotMedia(media),beforeMedia);
  console.log('GREEN REGENERATION_PHYSICAL_SESSION_REVOKED_BEFORE_DISCLOSURE_DENIED');
+ if(sceneReviews){
+  sessionActive=true;
+  beforeResultAuthentication=null;
+  const snapshotSpend=async()=>({
+   entitlement:await entitlement.findOne({principalId:owner}),
+   reservations:await reservations.find().sort({_id:1}).toArray(),
+   escaped,
+  });
+  await verifySceneRevision({root,base,media,owner,film,family,post,ok,snapshotDb,snapshotSpend,snapshotMedia:()=>snapshotMedia(media)});
+ }
+
 }finally{
  globalThis.fetch=originalFetch;
  if(server)await new Promise(resolve=>server.close(resolve));
