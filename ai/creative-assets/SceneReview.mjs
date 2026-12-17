@@ -2,6 +2,9 @@ import {createHmac, randomBytes, timingSafeEqual} from 'node:crypto';
 
 const id = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const contextEdgeMs = 1000;
+const maxContextAudio = 8;
+const maxAudioSourceMs = 120000;
 const end = clip => clip.startMs + clip.outMs - clip.inMs;
 const check = (ok, code) => { if (!ok) throw Error(code); };
 const versionIdentity = clip => ({
@@ -46,15 +49,83 @@ export function createSceneReview({cuts, versions, approvals, inspection, verify
     return version;
   }
 
-  async function replacementFor(input, shot) {
-    const {actor,projectId,replacementVersionId,replacementInMs,alternativeCutId} = input;
-    check(id(alternativeCutId) && alternativeCutId !== input.cutId && id(replacementVersionId) &&
-      replacementVersionId !== shot.versionId && Number.isSafeInteger(replacementInMs) && replacementInMs >= 0 &&
-      replacementInMs + end(shot) - shot.startMs <= 86400000, 'SHOT_REVISION_INPUT');
-    check([shot.startMs,shot.inMs,shot.outMs,replacementInMs].every(ms=>ms%40===0), 'SHOT_REVISION_FRAME_ALIGNMENT');
-    const version = await versions.read({actor,projectId,familyId:shot.familyId,versionId:replacementVersionId});
-    check(version.kind === 'video' && version.parentVersionId === shot.versionId, 'SHOT_REVISION_PARENT_REQUIRED');
+  async function childVersion(input, shot, versionId) {
+    const {actor,projectId} = input;
+    check(id(versionId)&&versionId!==shot.versionId,'SHOT_REVISION_INPUT');
+    const version=await versions.read({actor,projectId,familyId:shot.familyId,versionId});
+    check(version.kind==='video'&&version.parentVersionId===shot.versionId,'SHOT_REVISION_PARENT_REQUIRED');
     return version;
+  }
+
+  function replacementRange(shot, inMs) {
+    const outMs=inMs+end(shot)-shot.startMs;
+    check(Number.isSafeInteger(inMs)&&inMs>=0&&outMs<=86400000,'SHOT_REVISION_INPUT');
+    check([shot.startMs,shot.inMs,shot.outMs,inMs].every(ms=>ms%40===0),'SHOT_REVISION_FRAME_ALIGNMENT');
+    return {inMs,outMs};
+  }
+
+  async function replacementFor(input, shot) {
+    check(id(input.alternativeCutId)&&input.alternativeCutId!==input.cutId,'SHOT_REVISION_INPUT');
+    replacementRange(shot,input.replacementInMs);
+    return childVersion(input,shot,input.replacementVersionId);
+  }
+
+  async function viewedShot(input, shot) {
+    if(input.viewVersionId===undefined||input.viewVersionId===shot.versionId) {
+      check(input.viewInMs===undefined||input.viewInMs===shot.inMs,'SCENE_REVIEW_SOURCE_RANGE');
+      return shot;
+    }
+    const version=await childVersion(input,shot,input.viewVersionId);
+    return {...shot,versionId:version.versionId,versionDigest:version.digest,...replacementRange(shot,input.viewInMs)};
+  }
+
+  async function catalog(input) {
+    const {shot,approval}=await context(input);
+    await source(input,shot);
+    const {actor,projectId}=input;
+    const page=await versions.children({actor,projectId,familyId:shot.familyId,parentVersionId:shot.versionId,after:input.after});
+    let approvedVersionId=null;
+    if(approval.cutId) {
+      const approved=await cuts.read({actor,projectId,cutId:approval.cutId});
+      check(approved.cutDigest===approval.cutDigest,'SCENE_REVIEW_APPROVAL_CHANGED');
+      const approvedShot=approved.clips.find(clip=>clip.clipId===shot.clipId&&clip.familyId===shot.familyId&&clip.track==='video');
+      approvedVersionId=approvedShot?.versionId??null;
+    }
+    check((await approvals.read(input)).revision===approval.revision,'SCENE_REVIEW_APPROVAL_CHANGED');
+    return {projectId,cutId:input.cutId,cutDigest:input.cutDigest,shot:versionIdentity(shot),approvedVersionId,...page};
+  }
+
+  function slice(clip, startMs, endMs) {
+    const first=Math.max(startMs,clip.startMs),last=Math.min(endMs,end(clip));
+    const inMs=clip.inMs+first-clip.startMs;
+    return {...versionIdentity(clip),startMs:first,inMs,outMs:inMs+last-first};
+  }
+
+  async function playback(input) {
+    const {cut,shot,neighbors}=await context(input);
+    const {actor,projectId}=input;
+    const selected=await viewedShot(input,shot);
+    const [previous,following]=neighbors;
+    const from=previous?Math.max(previous.startMs,end(previous)-contextEdgeMs):shot.startMs;
+    const to=following?Math.min(end(following),following.startMs+contextEdgeMs):end(shot);
+    check(to-from<=122000,'SCENE_CONTEXT_DURATION_LIMIT');
+    const sources=[['before',previous],['selected',selected],['after',following]];
+    const video=[];
+    for(const [role,clip] of sources)if(clip){
+      await source(input,clip);
+      video.push({role,...slice(clip,role==='before'?from:clip.startMs,role==='after'?to:end(clip))});
+    }
+    const audio=[];
+    const overlaps=cut.clips.filter(clip=>clip.track==='audio'&&clip.startMs<to&&end(clip)>from);
+    check(overlaps.length<=maxContextAudio,'SCENE_CONTEXT_AUDIO_LIMIT');
+    for(const clip of overlaps) {
+      const version=await source(input,clip);
+      const media=await inspection.inspect({actor,projectId,version});
+      const segment=slice(clip,from,to);
+      check(segment.outMs<=media.durationMs&&media.durationMs<=maxAudioSourceMs,'SCENE_CONTEXT_AUDIO_RANGE');
+      audio.push(segment);
+    }
+    return {projectId,cutId:cut.cutId,cutDigest:cut.cutDigest,clipId:shot.clipId,from,to,video,audio};
   }
 
   function signature(input, state, replacement, expiry) {
@@ -80,7 +151,9 @@ export function createSceneReview({cuts, versions, approvals, inspection, verify
       const {cut,shot,neighbors,approval} = state;
       const {actor,projectId} = input;
       const examine = async (clip,range) => inspection.review({actor,projectId,version:await source(input,clip),...range});
-      const video = report(shot,await examine(shot,{inMs:shot.inMs,outMs:shot.outMs}));
+      check(input.viewVersionId===undefined||input.replacementVersionId===undefined,'SCENE_REVIEW_SCOPE');
+      const viewed=await viewedShot(input,shot);
+      const video = report(viewed,await examine(viewed,{inMs:viewed.inMs,outMs:viewed.outMs}));
       const layers = cut.clips.filter(clip => clip.track === 'audio' &&
         clip.startMs < video.sample.endMs && end(clip) > video.sample.startMs);
       const audio = [];
@@ -99,7 +172,7 @@ export function createSceneReview({cuts, versions, approvals, inspection, verify
 
       const findings = [];
       if (video.signals.dark) findings.push('Dark frames detected. Check the intended exposure or trim the dark section.');
-      if (video.signals.still) findings.push(input.pacingIntent ? 'A still interval was detected in the original sample.' : 'A still interval was detected. Check whether the hold is intentional.');
+      if (video.signals.still) findings.push(input.pacingIntent ? 'A still interval was detected in the reviewed sample.' : 'A still interval was detected. Check whether the hold is intentional.');
       if (!layers.length) findings.push('No separate audio clip covers this sample. Add or extend a timeline audio clip if sound is intended.');
       else {
         let covered=video.sample.startMs;
@@ -164,5 +237,5 @@ export function createSceneReview({cuts, versions, approvals, inspection, verify
     return cuts.save({actor:input.actor,projectId:input.projectId,cutId:input.alternativeCutId,parentCutId:cut.cutId,clips});
   }
 
-  return Object.freeze({review,save});
+  return Object.freeze({catalog,playback,review,save});
 }

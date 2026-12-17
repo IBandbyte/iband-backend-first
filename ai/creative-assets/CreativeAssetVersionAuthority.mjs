@@ -14,6 +14,13 @@ export function createCreativeAssetVersionAuthority({assets,store,authorize}){
  const digest=createHash('sha256').update(JSON.stringify(record)).digest('hex');
  check(row.digest===digest&&row.kind===record.kind&&row.assetDigest===record.assetDigest,'VERSION_INTEGRITY_INVALID');
  return Object.freeze({...record,digest});
+ },async children({actor,projectId,familyId,parentVersionId,after=null}){
+ check([actor,projectId,familyId,parentVersionId].every(id)&&(after===null||id(after)),'VERSION_ID_INVALID');
+ check(await authorize(actor,projectId)===true,'VERSION_ACCESS_DENIED');
+ const result=await store.children({ownerId:actor,projectId,familyId,parentVersionId,after});
+ check(result.versions.every(id)&&(result.next===null||id(result.next)),'VERSION_INTEGRITY_INVALID');
+ check(await authorize(actor,projectId)===true,'VERSION_ACCESS_DENIED');
+ return result;
  },async append({actor,projectId,familyId,versionId,assetId,parentVersionId=null}){
  check([actor,projectId,familyId,versionId,assetId].every(id)&&(parentVersionId===null||id(parentVersionId))&&parentVersionId!==versionId,'VERSION_ID_INVALID');
  check(await authorize(actor,projectId)===true,'VERSION_ACCESS_DENIED');

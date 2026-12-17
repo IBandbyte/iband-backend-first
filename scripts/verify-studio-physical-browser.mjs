@@ -1,3 +1,4 @@
+import {verifyShotCarouselInStudio} from './verify-shot-carousel-browser.mjs';
 import {assertBudgetAuthoritiesDenied,budgetRequest,seedHistoricalBudget,verifyReopenedBudget} from './verify-studio-production-budget-clerk-witness.mjs';
 import {verifyCountedApplication} from './verify-studio-counted-application.mjs';
 import {createCreativeAssetAcceptanceMediaRoot,prepareCreativeAssetBrowserCollections,verifyCreativeAssetsInBrowser} from './verify-studio-creative-assets-browser.mjs';
@@ -983,6 +984,12 @@ export function ClerkProvider({children,publishableKey}){
   assert.deepEqual(await db.collection('movie_mentor_inference_spend_reservation').find({principalId}).sort({_id:1}).toArray(),reservationsBefore);
   assert.equal(provider.providerRequests.length,callsBefore);
   console.log('GREEN APPLICATION_PRODUCTION_BUDGET_CLERK_WITNESS_REHEARSED_WITH_SYNTHETIC_AUTH');
+  if(process.env.STUDIO_SHOT_CAROUSEL_PHYSICAL==='true'){
+   const captures=process.env.STUDIO_SHOT_CAROUSEL_CAPTURES;
+   assert.ok(captures?.startsWith('/'));
+   await verifyShotCarouselInStudio({page:freshPage,base,origin,projectId:filmA,token:freshToken,
+    foreignToken:foreignBrowserToken,db,calls:()=>provider.providerRequests.length,captures});
+  }
  }
 
 

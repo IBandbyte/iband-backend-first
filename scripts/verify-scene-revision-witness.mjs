@@ -106,13 +106,13 @@ export async function verifySceneRevision({root,base,media,owner,film,family,pos
     await review.getByLabel('Replacement version ID').fill(replacement);
     await review.getByLabel('Replacement source start (ms)').fill('160');
     await review.getByLabel('New revision cut ID').fill(revision.alternativeCutId);
-    await review.getByRole('button',{name:'Review shot replacement'}).click();
+    await review.getByRole('button',{name:'Create alternative cut'}).click();
     const confirm=review.getByRole('button',{name:'Confirm and save alternative cut'});
     await confirm.waitFor();
     const pacing=review.getByLabel('Pacing intent');
     await pacing.selectOption('hold-reaction');
     assert.equal(await confirm.count(),0);
-    await review.getByRole('button',{name:'Review shot replacement'}).click();
+    await review.getByRole('button',{name:'Create alternative cut'}).click();
     await review.getByText(/Keep the hold if the expression/).waitFor();
     await review.getByText(/long enough for the expression to register/).waitFor();
     await page.getByRole('button',{name:/earlier-version at 0 ms/}).click();
@@ -120,14 +120,14 @@ export async function verifySceneRevision({root,base,media,owner,film,family,pos
     await page.getByRole('button',{name:new RegExp(original+' at 800 ms')}).click();
     assert.equal(await pacing.inputValue(),'hold-reaction');
     await pacing.selectOption('sustain-motion');
-    await review.getByRole('button',{name:'Review shot replacement'}).click();
+    await review.getByRole('button',{name:'Create alternative cut'}).click();
     await review.getByText(/If the action loses momentum/).waitFor();
     await confirm.waitFor();
     assert.equal((await post('readCut',{cutId:revision.alternativeCutId})).status,409);
     await review.getByLabel('Replacement source start (ms)').fill('120');
     assert.equal(await confirm.count(),0);
     await review.getByLabel('Replacement source start (ms)').fill('160');
-    await review.getByRole('button',{name:'Review shot replacement'}).click();
+    await review.getByRole('button',{name:'Create alternative cut'}).click();
     const [written]=await Promise.all([
       page.waitForResponse(response=>response.url().endsWith('/saveShotRevision')),confirm.click(),
     ]);
