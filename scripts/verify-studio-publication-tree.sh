@@ -2,9 +2,9 @@
 set -euo pipefail
 
 expected_head="${1:?exact publication commit required}"
-certified=5e6dbcbd67ab445dcc2b77c2c12557429be66740
-application=93985f3e64091a97b4c725ff8106ad9d892b3d29
-application_tree=cce8873bad4636c0a5a82603311a2b6c61476f4d
+certified=c0dab637666a8bd88c93ee6603cccd02e750d595
+application=01f2236f354a8cda7666e21e25861c35ee6fcdbf
+application_tree=e478eccd297fbf4779e0762c884e00771cf9fa2a
 test "$(git rev-parse HEAD)" = "$expected_head"
 git diff --quiet --no-ext-diff "$expected_head" --
 test "$(git rev-parse HEAD^)" = "$application"
@@ -23,8 +23,7 @@ git restore --source "$application" --staged -- \
   scripts/studio-acceptance-frontend.commit \
   scripts/studio-acceptance-frontend.patch \
   scripts/verify-studio-genuine-clerk-application.mjs \
-  scripts/verify-studio-physical-browser.mjs \
-  scripts/verify-studio-production-budget-clerk-witness.mjs \
+  scripts/verify-studio-editor-clerk-witness.mjs \
   scripts/verify-studio-publication-transport.mjs \
   scripts/verify-studio-publication-tree.sh
 actual_tree="$(git write-tree)"

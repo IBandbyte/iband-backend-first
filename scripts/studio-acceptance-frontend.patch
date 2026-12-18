@@ -1071,11 +1071,12 @@ index 0000000000000000000000000000000000000000..96185fca0b98f5c5b5d4ea5d731f8d97
 +}
 diff --git a/src/components/studio/mentor/creative-assets/ProductionWorkspaceClient.mjs b/src/components/studio/mentor/creative-assets/ProductionWorkspaceClient.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..230ec0d5dacc3f18822bbc8460c5dfa8fc26f55d
+index 0000000000000000000000000000000000000000..1dd7fde6d43c104ccd7ee01a174f4ac021a8bb9b
 --- /dev/null
 +++ b/src/components/studio/mentor/creative-assets/ProductionWorkspaceClient.mjs
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,97 @@
 +const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
++const digest=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 +export function createProductionWorkspaceClient({projectId,getToken,fetchImpl=globalThis.fetch,base=''}){
 + if(!id(projectId))throw Error('INVALID_PROJECT');
 + let disposed=false;const lifetime=new AbortController();
@@ -1125,11 +1126,55 @@ index 0000000000000000000000000000000000000000..230ec0d5dacc3f18822bbc8460c5dfa8
 +  }
 +  return result;
 + }
-+ return Object.freeze({dispose(){disposed=true;lifetime.abort();},async ingest(kind,bytes){if(!['image','video','audio','script','subtitle'].includes(kind))throw Error('INVALID_KIND');return decode(await request(`/production/${projectId}/ingest/${kind}`,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:bytes}),'json');},saveDraft:i=>call('saveDraft',i),readDraft:i=>call('readDraft',i),registerAsset:i=>call('registerAsset',i),readAsset:i=>call('readAsset',i),appendVersion:i=>call('appendVersion',i),readVersion:i=>call('readVersion',i),saveCut:i=>call('saveCut',i),readCut:i=>call('readCut',i),selectVersion:i=>call('selectVersion',i),readSelection:(i,signal)=>call('readSelection',i,signal),readApproval:signal=>call('readApproval',{},signal),analyzeRegeneration,reviewGenerationPreparation,reviewGenerationFailure,reviewGenerationQuote,readProductionBudget:signal=>budget('readProductionBudget',{},signal),forecastProductionBudget:(i,signal)=>budget('forecastProductionBudget',i,signal),approveProductionBudget:(i,signal)=>budget('approveProductionBudget',i,signal),renderStatus:i=>call('renderStatus',i),approveCut:i=>call('approveCut',i),withdrawApproval:i=>call('withdrawApproval',i),render:i=>call('render',i),recover:i=>call('recover',i),async assetPreview({familyId,versionId}){if(!id(familyId)||!id(versionId))throw Error("INVALID_VERSION");return decode(await request(`/production/${projectId}/assetPreview/${familyId}/${versionId}`),"blob");},async film(mode,{cutId,cutDigest,expectedRevision}){if(!['preview','download'].includes(mode)||!id(cutId)||!/^[a-f0-9]{64}$/.test(cutDigest)||!Number.isSafeInteger(expectedRevision)||expectedRevision<1)throw Error('INVALID_EXPORT');return decode(await request(`/private-film/${mode}/${projectId}/${cutId}?digest=${cutDigest}&revision=${expectedRevision}`),'blob');}});
++ async function listCuts(input,signal){
++  const result=await call('listCuts',input,signal);
++  const validCut=cut=>id(cut?.cutId)&&digest(cut.cutDigest);
++  if(result?.projectId!==projectId||!Array.isArray(result.cuts)||
++    result.cuts.some(cut=>!validCut(cut)||!(cut.displayName===null||typeof cut.displayName==='string'))||
++    !(result.next===null||id(result.next))||!(result.approval===null||validCut(result.approval))){
++   throw Error('CUT_LIST_RESPONSE_INVALID');
++  }
++  return result;
++ }
++ async function reviewScene(input,signal){
++  const result=await call('reviewScene',input,signal);
++  if(result?.projectId!==projectId||result.cutId!==input.cutId||result.cutDigest!==input.cutDigest||
++    (result.pacingIntent??null)!==(input.pacingIntent??null)||
++    result.video?.clipId!==input.clipId||(input.viewVersionId!==undefined&&result.video.versionId!==input.viewVersionId)||!Array.isArray(result.audio)||!Array.isArray(result.findings)||
++    result.generationAuthorized!==false||(input.replacementVersionId===undefined?result.proposal!==null:
++      result.proposal?.alternativeCutId!==input.alternativeCutId||
++      result.proposal.displayName!==(input.displayName?.trim()??null)||result.proposal.replacement?.versionId!==input.replacementVersionId||
++      typeof result.proposal.confirmation!=='string'))throw Error('SCENE_REVIEW_RESPONSE_INVALID');
++  return result;
++ }
++ async function saveShotRevision(input,signal){
++  const result=await call('saveShotRevision',input,signal);
++  if(result?.projectId!==projectId||result.cutId!==input.alternativeCutId||!digest(result.cutDigest)||result.parentCutId!==input.cutId||(result.displayName??null)!==(input.displayName?.trim()??null)||
++    !result.clips.some(clip=>clip.clipId===input.clipId&&clip.versionId===input.replacementVersionId))throw Error('SHOT_REVISION_RESPONSE_INVALID');
++  return result;
++ }
++ async function describeRender(input){
++  const result=await call('describeRender',input);
++  const dimensions=result?.output;
++  if(result?.cutId!==input.cutId||result.cutDigest!==input.cutDigest||
++    result.approvalRevision!==input.expectedRevision||result.profile!==input.profile||
++    !dimensions||![dimensions.width,dimensions.height].every(n=>Number.isSafeInteger(n)&&n>0&&n<=1280)||
++    !(dimensions.reason===null||typeof dimensions.reason==='string')||
++    !(dimensions.renderable===undefined||dimensions.renderable===false))throw Error('RENDER_PROFILE_RESPONSE_INVALID');
++  return result;
++ }
++ async function shotRead(op,input,signal){
++  const result=await call(op,input,signal);
++  if(result?.projectId!==projectId||result.cutId!==input.cutId||result.cutDigest!==input.cutDigest||
++    (result.clipId??result.shot?.clipId)!==input.clipId)throw Error('SHOT_SCOPE_MISMATCH');
++  return result;
++ }
++ return Object.freeze({listCuts,describeRender,reviewScene,saveShotRevision,listShotVersions:(input,signal)=>shotRead('listShotVersions',input,signal),
++  planShotPlayback:(input,signal)=>shotRead('planShotPlayback',input,signal),dispose(){disposed=true;lifetime.abort();},async ingest(kind,bytes){if(!['image','video','audio','script','subtitle'].includes(kind))throw Error('INVALID_KIND');return decode(await request(`/production/${projectId}/ingest/${kind}`,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:bytes}),'json');},saveDraft:i=>call('saveDraft',i),readDraft:i=>call('readDraft',i),registerAsset:i=>call('registerAsset',i),readAsset:i=>call('readAsset',i),appendVersion:i=>call('appendVersion',i),readVersion:i=>call('readVersion',i),saveCut:i=>call('saveCut',i),readCut:i=>call('readCut',i),selectVersion:i=>call('selectVersion',i),readSelection:(i,signal)=>call('readSelection',i,signal),readApproval:signal=>call('readApproval',{},signal),analyzeRegeneration,reviewGenerationPreparation,reviewGenerationFailure,reviewGenerationQuote,readProductionBudget:signal=>budget('readProductionBudget',{},signal),forecastProductionBudget:(i,signal)=>budget('forecastProductionBudget',i,signal),approveProductionBudget:(i,signal)=>budget('approveProductionBudget',i,signal),renderStatus:i=>call('renderStatus',i),approveCut:i=>call('approveCut',i),withdrawApproval:i=>call('withdrawApproval',i),render:i=>call('render',i),recover:i=>call('recover',i),async assetPreview({familyId,versionId},signal){if(!id(familyId)||!id(versionId))throw Error("INVALID_VERSION");return decode(await request(`/production/${projectId}/assetPreview/${familyId}/${versionId}`,{signal}),"blob");},async film(mode,{cutId,cutDigest,expectedRevision,profile}){if(!['preview','download'].includes(mode)||!id(cutId)||!/^[a-f0-9]{64}$/.test(cutDigest)||!Number.isSafeInteger(expectedRevision)||expectedRevision<1)throw Error('INVALID_EXPORT');if(profile!==undefined&&profile!=='source-detail'&&profile!=='compact')throw Error('INVALID_EXPORT');return decode(await request(`/private-film/${mode}/${projectId}/${cutId}?digest=${cutDigest}&revision=${expectedRevision}${profile?'&profile='+profile:''}`),'blob');}});
 +}
 diff --git a/src/components/studio/mentor/creative-assets/ProductionWorkspaceController.mjs b/src/components/studio/mentor/creative-assets/ProductionWorkspaceController.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..342ab060f3689d4b74b18c0819dfb112feace71b
+index 0000000000000000000000000000000000000000..a6f0cb8140829db211dbbcbbf4560c196926b467
 --- /dev/null
 +++ b/src/components/studio/mentor/creative-assets/ProductionWorkspaceController.mjs
 @@ -0,0 +1,7 @@
@@ -1137,8 +1182,8 @@ index 0000000000000000000000000000000000000000..342ab060f3689d4b74b18c0819dfb112
 + let cut=null,approval=null,busy=false,disposed=false;
 + const snapshot=()=>structuredClone({cut,approval,busy});
 + async function run(fn){if(disposed||busy)throw Error('WORKSPACE_UNAVAILABLE');busy=true;try{const result=await fn();if(disposed)throw Error('WORKSPACE_DISPOSED');return result;}finally{busy=false;}}
-+ const identity=()=>{if(!cut||!approval||approval.cutId!==cut.cutId||approval.cutDigest!==cut.cutDigest)throw Error('EXPLICIT_APPROVAL_REQUIRED');const i={cutId:cut.cutId,cutDigest:cut.cutDigest,expectedRevision:approval.revision};return i;};
-+ return Object.freeze({snapshot,dispose(){disposed=true;cut=null;approval=null;client.dispose?.();},save:i=>run(async()=>{const next=await client.saveCut(i);if(!disposed)cut=next;return next;}),load:cutId=>run(async()=>{const next=await client.readCut({cutId});if(!disposed)cut=next;return next;}),approve:expectedRevision=>run(async()=>{if(!cut)throw Error('CUT_REQUIRED');const next=await client.approveCut({cutId:cut.cutId,cutDigest:cut.cutDigest,expectedRevision});if(!disposed)approval=next;return next;}),withdraw:expectedRevision=>run(async()=>{const next=await client.withdrawApproval({expectedRevision});if(!disposed)approval=next;return next;}),refreshApproval:()=>run(async()=>{const next=await client.readApproval();if(!disposed)approval=next;return next;}),renderStatus:revision=>run(()=>{if(revision===undefined)return client.renderStatus(identity());if(!cut||!Number.isSafeInteger(revision)||revision<1)throw Error("INVALID_RENDER_REVISION");return client.renderStatus({cutId:cut.cutId,cutDigest:cut.cutDigest,expectedRevision:revision});}),render:()=>run(()=>client.render(identity())),recover:()=>run(()=>client.recover(identity())),film:mode=>run(()=>client.film(mode,identity()))});
++ const identity=profile=>{if(!cut||!approval||approval.cutId!==cut.cutId||approval.cutDigest!==cut.cutDigest)throw Error('EXPLICIT_APPROVAL_REQUIRED');const i={cutId:cut.cutId,cutDigest:cut.cutDigest,expectedRevision:approval.revision,...(profile?{profile}:{})};return i;};
++ return Object.freeze({snapshot,dispose(){disposed=true;cut=null;approval=null;client.dispose?.();},save:i=>run(async()=>{const next=await client.saveCut(i);if(!disposed)cut=next;return next;}),load:(cutId,expectedDigest)=>run(async()=>{const next=await client.readCut({cutId});if(expectedDigest!==undefined&&(next?.cutId!==cutId||next.cutDigest!==expectedDigest))throw Error('CUT_CHANGED');if(!disposed)cut=next;return next;}),approve:expectedRevision=>run(async()=>{if(!cut)throw Error('CUT_REQUIRED');const next=await client.approveCut({cutId:cut.cutId,cutDigest:cut.cutDigest,expectedRevision});if(!disposed)approval=next;return next;}),withdraw:expectedRevision=>run(async()=>{const next=await client.withdrawApproval({expectedRevision});if(!disposed)approval=next;return next;}),refreshApproval:()=>run(async()=>{const next=await client.readApproval();if(!disposed)approval=next;return next;}),renderStatus:(revision,profile)=>run(()=>{if(revision===undefined)return client.renderStatus(identity(profile));if(!cut||!Number.isSafeInteger(revision)||revision<1)throw Error("INVALID_RENDER_REVISION");return client.renderStatus({cutId:cut.cutId,cutDigest:cut.cutDigest,expectedRevision:revision,...(profile?{profile}:{})});}),describeRender:profile=>run(()=>client.describeRender(identity(profile))),render:profile=>run(()=>client.render(identity(profile))),recover:profile=>run(()=>client.recover(identity(profile))),film:(mode,profile)=>run(()=>client.film(mode,identity(profile)))});
 +}
 diff --git a/src/components/studio/mentor/creative-assets/ProductionWorkspaceReact.mjs b/src/components/studio/mentor/creative-assets/ProductionWorkspaceReact.mjs
 new file mode 100644
@@ -1187,10 +1232,13 @@ index 0000000000000000000000000000000000000000..2d7ab1e50386d4aba601f53309196de9
 +}
 diff --git a/src/components/studio/mentor/creative-assets/ProductionWorkspaceView.mjs b/src/components/studio/mentor/creative-assets/ProductionWorkspaceView.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..ad0e861b4cb8233770c846efd6536bfc591bbb75
+index 0000000000000000000000000000000000000000..340ff8b020946161e74f3bcf5f4746f33d76ad06
 --- /dev/null
 +++ b/src/components/studio/mentor/creative-assets/ProductionWorkspaceView.mjs
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,245 @@
++import {mountSavedCuts,readableCutName} from './SavedCutsView.mjs';
++import {mountSavedShotTimeline} from './SavedShotTimeline.mjs';
++import {mountSceneReview} from './SceneReviewView.mjs';
 +import {mountProductionBudget} from './ProductionBudgetView.mjs';
 +import {mountGenerationPreparation} from './GenerationPreparationReview.mjs';
 +import {mountRegenerationImpactReview} from './RegenerationImpactReview.mjs';
@@ -1198,15 +1246,109 @@ index 0000000000000000000000000000000000000000..ad0e861b4cb8233770c846efd6536bfc
 +import {createTimelineDraft} from './TimelineDraft.mjs';
 +// Browser DOM adapter; authentication remains in the injected client.
 +export function mountProductionWorkspace(root, controller, client, {resumeDraft,rememberDraft}={}){
-+ let closed=false,busy=false,url=null,clips=[],selected=null; const draft=createTimelineDraft(); draft.load([]); let savedId=null; const persistent=createWorkspaceDraftSession(client); const el=(tag,text)=>{const n=document.createElement(tag);if(text)n.textContent=text;return n;};
-+ const status=el('p');status.setAttribute('role','status');const timeline=el('ol');const preview=el('video');preview.controls=true;const controls=[];
++ let closed=false,busy=false,url=null,clips=[],selected=null,reviewed=null; const draft=createTimelineDraft(); draft.load([]); let savedId=null; const persistent=createWorkspaceDraftSession(client); const el=(tag,text)=>{const n=document.createElement(tag);if(text)n.textContent=text;return n;};
++ const status=el('p');status.setAttribute('role','status');const timeline=el('ol');
++ timeline.setAttribute('aria-label','Clip editing controls');
++ const approvalTarget=el('p');approvalTarget.setAttribute('aria-label','Cut open for approval');approvalTarget.hidden=true;
++ const preview=el('video');preview.controls=true;preview.playsInline=true;preview.style.maxWidth='100%';const controls=[];
 + const field=(label,value='')=>{const l=el('label',label+' '),i=el('input');i.value=value;l.append(i);root.append(l);controls.push(i);return i;};
-+ root.replaceChildren(el('h2','Film editing workspace'));const cut=field('New or existing cut ID'),parent=field('Parent cut ID'),family=field('Asset family'),version=field('Asset version'),track=field('Track','video'),start=field('Timeline start ms','0'),inside=field('Source start ms','0'),out=field('Source end ms','1000'),revision=field('Approval revision','0'),selectionRevision=field('Selection revision','0'),draftId=field('Persistent draft ID'),jobRevision=field('Rendering approval revision','1');
++ root.replaceChildren(el('h2','Film editing workspace'));
++ const savedCuts=mountSavedCuts({root,listCuts:client.listCuts,openCut:openSavedCut});
++ const reviewArea=el('div');
++ root.append(reviewArea);
++ const visualTimeline=mountSavedShotTimeline({root:reviewArea,client,onSelect:id=>selectForReview(id,true)});
++
++ const cut=field('New or existing cut ID'),parent=field('Parent cut ID'),family=field('Asset family'),version=field('Asset version'),track=field('Track','video'),start=field('Timeline start ms','0'),inside=field('Source start ms','0'),out=field('Source end ms','1000'),revision=field('Approval revision','0'),selectionRevision=field('Selection revision','0'),draftId=field('Persistent draft ID'),jobRevision=field('Rendering approval revision','1');
++ const profileLabel=el('label','Local export profile ');
++ const profile=el('select');
++ profile.setAttribute('aria-label','Local export profile');
++ profile.style.minHeight='44px';
++ for(const [id,name] of [['compact','Compact'],['source-detail','Source detail']]){
++  const option=el('option',name);option.value=id;profile.append(option);
++ }
++ profileLabel.append(profile);
++ const outputSize=el('p');
++ outputSize.setAttribute('aria-label','Intended output dimensions');
++ outputSize.setAttribute('aria-live','polite');
++ let confirmedOutput=null;
++ const selectedProfile=()=>profile.value==='compact'?undefined:profile.value;
++ function currentOutput(){
++  const {cut:current,approval}=controller.snapshot();
++  return confirmedOutput&&confirmedOutput.profile===profile.value&&!draft.dirty()&&
++   cut.value===savedId&&current?.cutDigest===confirmedOutput.cutDigest&&
++   approval?.cutDigest===confirmedOutput.cutDigest&&approval.revision===confirmedOutput.approvalRevision
++   ?confirmedOutput.output:null;
++ }
++ function showOutputSize(){
++  const output=currentOutput();
++  if(output?.renderable===false){
++   outputSize.textContent='Render unavailable · '+output.reason;
++   return;
++  }
++  if(!selectedProfile()){
++   outputSize.textContent='Output · 320 × 180';
++   return;
++  }
++  outputSize.textContent=output
++   ?`Output · ${output.width} × ${output.height}${output.reason?' · '+output.reason:''}`
++   :'Check output size for the current approved cut.';
++ }
++ profile.addEventListener('change',()=>{
++  confirmedOutput=null;clearPreview();showOutputSize();status.textContent='';
++ });
++ controls.push(profile);
 + function clearPreview(){preview.removeAttribute('src');if(url)URL.revokeObjectURL(url);url=null;}
-+ function draw(){clips=draft.snapshot();timeline.replaceChildren(...clips.map(c=>{const li=el('li'),b=el('button',`${c.track}: ${c.familyId}/${c.versionId} at ${c.startMs} ms (${c.inMs}–${c.outMs})`);b.type='button';b.onclick=()=>{if(closed||busy)return;review.invalidate();selected=c.clipId;family.value=c.familyId;version.value=c.versionId;track.value=c.track;start.value=c.startMs;inside.value=c.inMs;out.value=c.outMs;};li.append(b);return li;}));}
++ function openedCut(){
++  const current=controller.snapshot().cut;
++  return current?.cutId===savedId?current:null;
++ }
++ function selectForReview(id,reveal=false){
++  if(closed||busy)return;
++  reviewed=id;
++  visualTimeline.setSelected(id);
++  sceneReview.invalidate();
++  if(reveal)sceneReview.reveal();
++ }
++ function draw(){
++  savedCuts.setOpen(savedId);showApprovalTarget();showOutputSize();
++  clips=draft.snapshot();
++  visualTimeline.bind(openedCut());
++  visualTimeline.setSelected(reviewed);
++  sceneReview.invalidate();
++  timeline.replaceChildren(...[...clips].sort((a,b)=>a.startMs-b.startMs).map(c=>{
++   const li=el('li'),b=el('button',`${c.track}: ${c.familyId}/${c.versionId} at ${c.startMs} ms (${c.inMs}–${c.outMs})`);
++   li.dataset.shotClip=c.clipId;
++   b.type='button';
++   b.onclick=()=>{
++    if(closed||busy)return;
++    review.invalidate();
++    selected=c.clipId;
++    selectForReview(c.track==='video'?selected:null);
++    family.value=c.familyId;version.value=c.versionId;track.value=c.track;
++    start.value=c.startMs;inside.value=c.inMs;out.value=c.outMs;
++   };
++   li.append(b);
++   return li;
++  }));
++ }
 + const values=()=>({familyId:family.value,versionId:version.value,track:track.value,startMs:Number(start.value),inMs:Number(inside.value),outMs:Number(out.value)});
 + const requireSaved=()=>{if(draft.dirty()||!savedId||cut.value!==savedId)throw Error('SAVE_EXACT_CUT_FIRST');};
-+ function button(label,fn){const b=el('button',label);controls.push(b);root.append(b);b.onclick=async()=>{if(closed||busy)return;busy=true;controls.forEach(x=>x.disabled=true);try{await fn();if(!closed)status.textContent='Completed: '+label+(['Check rendering status','Render approved cut','Recover rendering'].includes(label)?' — '+status.dataset.jobState:'');}catch(e){if(!closed)status.textContent=e.message==='DRAFT_REVISION_CONFLICT'
++ function showApprovalTarget(){
++  const current=controller.snapshot().cut;
++  const ready=current&&current.cutId===savedId&&cut.value===savedId&&!draft.dirty();
++  approvalTarget.hidden=!ready;
++  approvalTarget.textContent=ready?'Cut open for approval: '+(current.displayName??readableCutName(current.cutId)):'';
++ }
++ function syncRenderRevision(){
++  const {cut:current,approval}=controller.snapshot();
++  if(current&&approval?.cutId===current.cutId&&approval.cutDigest===current.cutDigest)jobRevision.value=approval.revision;
++ }
++
++ function button(label,fn){const b=el('button',label);controls.push(b);root.append(b);b.onclick=async()=>{if(closed||busy)return;busy=true;controls.forEach(x=>x.disabled=true);try{await fn();if(!closed)status.textContent='Completed: '+label+(['Check rendering status','Render approved cut','Recover rendering'].includes(label)?' — '+status.dataset.jobState:'');}catch(e){if(!closed)status.textContent=e.message==='CHECK_OUTPUT_SIZE_FIRST'
++ ?'Check output size before rendering Source detail.'
++ :e.message==='UNSAVED_EDITS'
++ ?'You have unsaved timeline edits. Save or restore your work before opening another cut.'
++ :e.message==='DRAFT_REVISION_CONFLICT'
 + ?'Draft has changed elsewhere. Your edits are still here. Save under a different draft ID to keep both versions.'
 + :'Operation denied: '+e.message;}finally{busy=false;if(!closed)controls.forEach(x=>x.disabled=false);}};}
 + const rev=()=>{const n=Number(revision.value);if(!Number.isSafeInteger(n)||n<0)throw Error('INVALID_REVISION');return n;};
@@ -1216,12 +1358,25 @@ index 0000000000000000000000000000000000000000..ad0e861b4cb8233770c846efd6536bfc
 + button('Update selected clip',async()=>{const clip=values(),id=selected;if(!id)throw Error('CLIP_NOT_FOUND');if(!await inspectClip(clip)||closed)return;draft.update(id,clip);clearPreview();draw();});
 + button('Remove selected clip',()=>{draft.remove(selected);selected=null;clearPreview();draw();});
 + button('Remove last clip',()=>{if(clips.length)draft.remove(clips.at(-1).clipId);clearPreview();draw();});
-+ button('Restore saved draft',()=>{draft.restore();cut.value=savedId||'';selected=null;clearPreview();draw();});
++ button('Restore saved draft',()=>{draft.restore();cut.value=savedId||'';selected=reviewed=null;clearPreview();draw();});
 + button('Save unfinished draft',async()=>{await persistent.save(draftId.value,savedId||parent.value||null,draft.snapshot());});
-+ button('Restore persistent draft',async()=>{if(draft.dirty())throw Error('UNSAVED_EDITS');await persistent.restore(draftId.value,()=>({clips:draft.snapshot(),cut:cut.value,parent:parent.value,savedId,draftId:draftId.value}),r=>{draft.load([]);for(const c of r.clips)draft.add(c);savedId=null;cut.value='';parent.value=r.parentCutId||'';selected=null;clearPreview();draw();});});
-+ button('Save alternative cut',async()=>{if(!savedId||cut.value===savedId||!cut.value)throw Error('NEW_CUT_ID_REQUIRED');clearPreview();const r=await controller.save({cutId:cut.value,parentCutId:savedId,clips:draft.snapshot()});if(closed)return;draft.load(r.clips);savedId=r.cutId;parent.value=r.parentCutId||'';draw();});
-+ button('Save cut',async()=>{if(savedId&&draft.dirty())throw Error('SAVE_ALTERNATIVE_CUT_REQUIRED');clearPreview();const r=await controller.save({cutId:cut.value,parentCutId:parent.value||null,clips:draft.snapshot()});if(closed)return;draft.load(r.clips);savedId=r.cutId;draw();});
-+ button('Load cut',async()=>{if(draft.dirty())throw Error('UNSAVED_EDITS');clearPreview();const r=await controller.load(cut.value);if(closed)return;draft.load(r.clips);savedId=r.cutId;parent.value=r.parentCutId||'';selected=null;draw();});
++ button('Restore persistent draft',async()=>{if(draft.dirty())throw Error('UNSAVED_EDITS');await persistent.restore(draftId.value,()=>({clips:draft.snapshot(),cut:cut.value,parent:parent.value,savedId,draftId:draftId.value}),r=>{draft.load([]);for(const c of r.clips)draft.add(c);savedId=null;cut.value='';parent.value=r.parentCutId||'';selected=reviewed=null;clearPreview();draw();});});
++ button('Save alternative cut',async()=>{if(!savedId||cut.value===savedId||!cut.value)throw Error('NEW_CUT_ID_REQUIRED');clearPreview();const r=await controller.save({cutId:cut.value,parentCutId:savedId,clips:draft.snapshot()});if(closed)return;draft.load(r.clips);savedId=r.cutId;parent.value=r.parentCutId||'';draw();void savedCuts.refresh();});
++ button('Save cut',async()=>{if(savedId&&draft.dirty())throw Error('SAVE_ALTERNATIVE_CUT_REQUIRED');clearPreview();const r=await controller.save({cutId:cut.value,parentCutId:parent.value||null,clips:draft.snapshot()});if(closed)return;draft.load(r.clips);savedId=r.cutId;draw();void savedCuts.refresh();});
++ async function loadCut(id,digest){
++  if(draft.dirty())throw Error('UNSAVED_EDITS');
++  const r=await controller.load(id,digest);
++  if(closed)return;
++  clearPreview();draft.load(r.clips);savedId=r.cutId;cut.value=r.cutId;parent.value=r.parentCutId||'';selected=reviewed=null;syncRenderRevision();draw();
++ }
++ async function openSavedCut({cutId,cutDigest}){
++  if(busy)throw Error('WORKSPACE_BUSY');
++  busy=true;
++  controls.forEach(control=>control.disabled=true);
++  try{await loadCut(cutId,cutDigest);}
++  finally{busy=false;if(!closed)controls.forEach(control=>control.disabled=false);}
++ }
++ button('Load cut',()=>loadCut(cut.value));
 + const assetId=field('New asset ID'),assetKind=field('Media kind','video'),parentVersion=field('Parent asset version');
 + let pendingImport=null;
 + const file=el('input');file.type='file';file.setAttribute('aria-label','Creator media file');root.append(file);controls.push(file);
@@ -1253,6 +1408,19 @@ index 0000000000000000000000000000000000000000..ad0e861b4cb8233770c846efd6536bfc
 + const preparation=mountGenerationPreparation({root:preparationRoot,client,saved:resumeDraft?.preparation,attachBudget:budget.attach});
 + const initialPreparation=JSON.stringify(preparation.snapshot());
 + const review=mountRegenerationImpactReview({root,client,family,workspaceBusy:()=>busy,preparation});
++ const sceneReview=mountSceneReview({root:reviewArea,client,savedPacing:resumeDraft?.pacing,savedRevisions:resumeDraft?.shotRevisions,onSaved:result=>savedCuts.showSaved(result),
++  canRevise:()=>!draft.dirty()&&cut.value===savedId,onTimeline(clipId){
++  visualTimeline.setPlaying(clipId);
++  for(const row of timeline.children){
++   if(row.dataset.shotClip===clipId)row.dataset.shotContextActive='true';
++   else delete row.dataset.shotContextActive;
++  }
++ },getShot(){
++  const current=openedCut();
++  const shot=current?.clips.find(clip=>clip.clipId===reviewed&&clip.track==='video');
++  return shot&&{cutId:current.cutId,cutDigest:current.cutDigest,clipId:shot.clipId,familyId:shot.familyId,versionId:shot.versionId,inMs:shot.inMs};
++ }});
++ cut.addEventListener('input',()=>{showApprovalTarget();showOutputSize();sceneReview.invalidate();});
 + root.append(preparationRoot,budgetRoot);
 + family.addEventListener('input',review.invalidate);
 + version.addEventListener('input',review.invalidate);
@@ -1264,29 +1432,53 @@ index 0000000000000000000000000000000000000000..ad0e861b4cb8233770c846efd6536bfc
 + button('Inspect asset version',async()=>{inspection.textContent='';const r=await client.readVersion({familyId:family.value,versionId:version.value});if(!closed)inspection.textContent=`Version ${r.familyId}/${r.versionId}: ${r.kind}, asset ${r.assetId}`;});
 + button('Select asset version',async()=>{review.invalidate();const r=await client.selectVersion({familyId:family.value,versionId:version.value,expectedRevision:Number(selectionRevision.value)});if(!closed)selectionRevision.value=r.revision;});
 + button('Refresh selection',async()=>{review.invalidate();const r=await client.readSelection({familyId:family.value});if(!closed)selectionRevision.value=r?.revision??0;});
-+ button('Refresh approval',async()=>{review.invalidate();const r=await controller.refreshApproval();if(!closed)revision.value=r.revision;});
-+ button('Check rendering status',async()=>{requireSaved();const r=await controller.renderStatus(Number(jobRevision.value));if(!closed)status.dataset.jobState=r.state;});
-+ button('Approve saved cut',async()=>{review.invalidate();requireSaved();const r=await controller.approve(rev());if(!closed){revision.value=r.revision;jobRevision.value=r.revision;}});
-+ button('Withdraw approval',async()=>{review.invalidate();clearPreview();const r=await controller.withdraw(rev());if(!closed)revision.value=r.revision;});
-+ button('Render approved cut',async()=>{requireSaved();const r=await controller.render();if(!closed)status.dataset.jobState=r.state;});
-+ button('Recover rendering',async()=>{requireSaved();const r=await controller.recover();if(!closed)status.dataset.jobState=r.state;});
-+ button('Private preview',async()=>{requireSaved();const blob=await controller.film('preview');if(closed)return;clearPreview();url=URL.createObjectURL(blob);preview.src=url;});
-+ button('Download film',async()=>{requireSaved();const blob=await controller.film('download');if(closed)return;const u=URL.createObjectURL(blob),a=el('a');a.href=u;a.download='film.mp4';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);});
++ root.append(approvalTarget);
++ button('Refresh approval',async()=>{review.invalidate();sceneReview.invalidate();const r=await controller.refreshApproval();if(!closed){revision.value=r.revision;syncRenderRevision();showOutputSize();sceneReview.refreshVersions();void savedCuts.refresh();}});
++ button('Approve saved cut',async()=>{review.invalidate();sceneReview.invalidate();requireSaved();const r=await controller.approve(rev());if(!closed){revision.value=r.revision;jobRevision.value=r.revision;clearPreview();showOutputSize();sceneReview.refreshVersions();void savedCuts.refresh();}});
++ button('Withdraw approval',async()=>{review.invalidate();sceneReview.invalidate();clearPreview();const r=await controller.withdraw(rev());if(!closed){revision.value=r.revision;showOutputSize();sceneReview.refreshVersions();void savedCuts.refresh();}});
++ root.append(profileLabel,outputSize);
++ showOutputSize();
++ button('Check output size',async()=>{
++  requireSaved();
++  const details=await controller.describeRender(profile.value);
++  if(closed)return;
++  confirmedOutput=details;
++  showOutputSize();
++ });
++ button('Check rendering status',async()=>{
++  requireSaved();
++  const r=await controller.renderStatus(Number(jobRevision.value),selectedProfile());
++  if(!closed)status.dataset.jobState=r.state;
++ });
++ button('Render approved cut',async()=>{
++  requireSaved();
++  const output=currentOutput();
++  if(output?.renderable===false)throw Error(output.reason);
++  if(selectedProfile()&&!output)throw Error('CHECK_OUTPUT_SIZE_FIRST');
++  const r=await controller.render(selectedProfile());
++  if(!closed)status.dataset.jobState=r.state;
++ });
++ button('Recover rendering',async()=>{requireSaved();const r=await controller.recover(selectedProfile());if(!closed)status.dataset.jobState=r.state;});
++ button('Private preview',async()=>{requireSaved();const blob=await controller.film('preview',selectedProfile());if(closed)return;clearPreview();url=URL.createObjectURL(blob);preview.src=url;});
++ button('Download film',async()=>{requireSaved();const blob=await controller.film('download',selectedProfile());if(closed)return;const u=URL.createObjectURL(blob),a=el('a');a.href=u;a.download='film.mp4';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);});
 + if(resumeDraft?.timeline){
 +  draft.resume(resumeDraft.timeline);savedId=resumeDraft.savedId;
 +  const fields={cut,parent,family,version,track,start,inside,out,draftId};
 +  for(const [name,input] of Object.entries(fields))input.value=resumeDraft.fields[name];
 +  draw();
 + }
-+ root.append(timeline,status,preview);return ()=>{
++ root.append(timeline,status,preview);
++ void savedCuts.refresh();
++ return ()=>{
 + const preparationDraft=preparation.snapshot();
 + const savedPreparation=JSON.stringify(preparationDraft)!==initialPreparation?preparationDraft:resumeDraft?.preparation;
 + const savedTimeline=draft.dirty()?{savedId,timeline:draft.checkpoint(),
 +  fields:Object.fromEntries(Object.entries({cut,parent,family,version,track,start,inside,out,draftId})
 +   .map(([name,input])=>[name,input.value]))}:null;
 + const budgetDraft=budget.snapshot();
-+ closed=true;review.dispose();preparation.dispose();budget.dispose();pendingImport=null;
-+ rememberDraft?.(savedTimeline||savedPreparation||budgetDraft?{...savedTimeline,preparation:savedPreparation,budget:budgetDraft}:null);
++ const pacing=sceneReview.snapshot(),shotRevisions=sceneReview.revisionSnapshot();
++ closed=true;savedCuts.dispose();sceneReview.dispose();visualTimeline.dispose();review.dispose();preparation.dispose();budget.dispose();pendingImport=null;
++ rememberDraft?.(savedTimeline||savedPreparation||budgetDraft||pacing||shotRevisions?{...savedTimeline,preparation:savedPreparation,budget:budgetDraft,pacing,shotRevisions}:null);
 + persistent.dispose();controller.dispose();clearAssetPreview();clearPreview();root.replaceChildren();};
 +}
 diff --git a/src/components/studio/mentor/creative-assets/RegenerationImpactReview.mjs b/src/components/studio/mentor/creative-assets/RegenerationImpactReview.mjs
@@ -1412,6 +1604,1109 @@ index 0000000000000000000000000000000000000000..488e2501f36e9052b2effea7221a7bc8
 +    doc.removeEventListener('visibilitychange', onVisibility);
 +    section.remove();
 +  } };
++}
+diff --git a/src/components/studio/mentor/creative-assets/SavedCutsView.mjs b/src/components/studio/mentor/creative-assets/SavedCutsView.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2de6fdc93ff1f670d2a2dd36444de41f8d704d6a
+--- /dev/null
++++ b/src/components/studio/mentor/creative-assets/SavedCutsView.mjs
+@@ -0,0 +1,132 @@
++const styles=`
++.studio-saved-cuts{box-sizing:border-box;max-width:56rem;margin:14px 0 20px;padding:clamp(12px,3vw,22px);border:1px solid #374958;border-radius:14px;background:#141c24;color:#eaf4ff}
++.studio-saved-cuts header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px}
++.studio-saved-cuts h3,.studio-saved-cuts p{margin:0}
++.studio-saved-cuts ol{padding:0;list-style:none;display:grid;gap:8px;margin:10px 0 0}
++.studio-saved-cuts button{min-height:44px;border-radius:8px;padding:7px 10px;border:1px solid #567184;background:#233443;color:#edf6ff;font:inherit;cursor:pointer}
++.studio-saved-cuts button:disabled{opacity:.6;cursor:default}
++.studio-saved-cuts button:focus-visible{outline:2px solid #8ce3c0;outline-offset:2px}
++.studio-saved-cuts .studio-cut-row{width:100%;min-height:58px;display:flex;justify-content:space-between;align-items:center;gap:8px;text-align:left}
++.studio-saved-cuts [aria-current=true]{border-color:#8ce3c0;background:#263e44}
++.studio-cut-label{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
++.studio-cut-reference{color:#b8cbd8;font-size:.75rem}
++.studio-cut-state{flex:0 0 auto;display:flex;align-items:flex-end;flex-direction:column;gap:3px;color:#a5efd3;font-size:.75rem}
++.studio-saved-cuts p:not(:empty),.studio-saved-cuts ol+button:not([hidden]){margin-top:8px}
++.studio-saved-cuts [hidden]{display:none!important}
++.studio-alternative-cut-name{box-sizing:border-box;min-height:44px;width:min(100%,25rem);display:block;padding:6px 8px;margin:4px 0 8px;font:inherit}
++`;
++
++export function readableCutName(id) {
++  const words=id.replace(/[-_]+/g,' ').trim();
++  return words ? words[0].toUpperCase()+words.slice(1) : 'Untitled cut';
++}
++
++export function mountSavedCuts({root,listCuts,openCut}) {
++  const doc=root.ownerDocument;
++  function make(tag,text='',className='') {
++    const node=doc.createElement(tag);
++    node.textContent=text;
++    if(className)node.className=className;
++    return node;
++  }
++  function button(label,click) {
++    const control=make('button',label);
++    control.type='button';
++    control.onclick=click;
++    return control;
++  }
++
++  const section=make('section','','studio-saved-cuts');
++  section.setAttribute('aria-label','Saved cuts');
++  const header=make('header');
++  const status=make('p');
++  status.setAttribute('role','status');
++  const list=make('ol');
++  const refreshButton=button('Refresh cuts',()=>void refresh());
++  const more=button('Show more cuts',()=>void readPage(next));
++  more.hidden=true;
++  header.append(make('h3','Saved cuts'),refreshButton);
++  section.append(make('style',styles),header,status,list,more);
++  root.append(section);
++  const savedHere=new Map();
++  let cuts=[],next=null,approval=null,opened=null,task=null,opening=false,closed=false;
++
++  function draw() {
++    const focused=doc.activeElement?.dataset.cutId;
++    // Keep the confirmed save discoverable even when it sorts beyond the loaded page.
++    const visible=[...[...savedHere.values()].reverse(),...cuts.filter(cut=>!savedHere.has(cut.cutId))];
++    list.replaceChildren(...visible.map(cut=>{
++      const row=make('li');
++      const control=button('',()=>void open(cut));
++      const active=cut.cutId===approval?.cutId&&cut.cutDigest===approval.cutDigest;
++      control.className='studio-cut-row';
++      control.dataset.cutId=cut.cutId;
++      control.disabled=opening;
++      if(cut.cutId===opened)control.setAttribute('aria-current','true');
++      const name=make('span','','studio-cut-label');
++      name.append(make('strong',cut.displayName??readableCutName(cut.cutId)),
++        make('span',cut.cutId,'studio-cut-reference'));
++      const flags=make('span','','studio-cut-state');
++      if(cut.cutId===opened)flags.append(make('span','Open'));
++      if(active)flags.append(make('span','Approved'));
++      control.append(name,flags);
++      row.append(control);
++      return row;
++    }));
++    if(focused)list.querySelector(`[data-cut-id="${focused}"]`)?.focus({preventScroll:true});
++    more.hidden=!next;
++    more.disabled=refreshButton.disabled=Boolean(task);
++  }
++
++  async function open(cut) {
++    if(opening||closed)return;
++    opening=true;
++    try {
++      await openCut(cut);
++      if(!closed)status.textContent='';
++    } catch(error) {
++      if(!closed)status.textContent=error.message==='UNSAVED_EDITS'
++        ? 'You have unsaved timeline edits. Save or restore your work before opening another cut.'
++        : 'This cut could not be opened. Your current work is still here.';
++    } finally {
++      opening=false;
++      if(!closed)draw();
++    }
++  }
++
++  async function readPage(after) {
++    task?.abort();
++    const current=new AbortController();
++    task=current;
++    status.textContent=after?'':'Finding saved cuts…';
++    draw();
++    try {
++      const page=await listCuts(after?{after}:{},current.signal);
++      if(closed||task!==current)return;
++      cuts=after?[...cuts,...page.cuts]:page.cuts;
++      ({next,approval}=page);
++      status.textContent=cuts.length||savedHere.size?'':'No cuts have been saved for this film yet.';
++    } catch {
++      if(closed||task!==current)return;
++      cuts=[];
++      savedHere.clear();
++      next=approval=null;
++      status.textContent='Saved cuts are unavailable. Try refreshing.';
++    } finally {
++      if(task===current){task=null;if(!closed)draw();}
++    }
++  }
++
++  function refresh(){return readPage();}
++  return {
++    refresh,
++    showSaved({cutId,cutDigest,displayName}){
++      if(closed)return;
++      savedHere.set(cutId,{cutId,cutDigest,displayName});
++      status.textContent='';
++      draw();
++    },
++    setOpen(id){if(opened!==id){opened=id;draw();}},
++    dispose(){closed=true;task?.abort();},
++  };
++}
+diff --git a/src/components/studio/mentor/creative-assets/SavedShotTimeline.mjs b/src/components/studio/mentor/creative-assets/SavedShotTimeline.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3ec41e4bffaa73caa400fa8673a6d98372ed2b4e
+--- /dev/null
++++ b/src/components/studio/mentor/creative-assets/SavedShotTimeline.mjs
+@@ -0,0 +1,242 @@
++import {readableCutName} from './SavedCutsView.mjs';
++
++const styles=`
++.studio-film-timeline{max-width:56rem;box-sizing:border-box;padding:12px;margin:14px 0;border:1px solid #374958;border-radius:14px;background:#141c24;color:#eaf4ff}
++.studio-film-timeline h3,.studio-film-timeline p{margin:0}
++.studio-film-timeline .studio-film-summary{font-size:.88rem;line-height:1.4;color:#c4d6e3;margin:4px 0 9px}
++.studio-film-state{display:flex;flex-wrap:wrap;gap:4px 8px;min-height:1.4em;margin-bottom:8px;font-size:.86rem}
++.studio-film-selected{color:#a5efd3}
++.studio-film-playing{color:#ffd28b}
++.studio-film-scroll{overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin;padding:2px 0 8px}
++.studio-film-scale{position:relative}
++.studio-film-picture,.studio-film-sound{position:relative;background:#202d39;border-radius:7px;margin-top:4px}
++.studio-film-picture{height:102px}
++.studio-film-lane-label{font-size:.76rem;color:#b9cedc}
++.studio-film-shot{position:absolute;top:0;height:100px;padding:4px;box-sizing:border-box;display:flex;flex-direction:column;gap:3px;min-width:0;text-align:left;border:1px solid #597182;border-radius:7px;background:#263544;color:#edf6ff;font:inherit;overflow:hidden;cursor:pointer}
++.studio-film-shot:focus-visible{outline:2px solid #eaf4ff;outline-offset:-4px}
++.studio-film-shot[aria-pressed=true]{border:2px solid #8ce3c0;background:#23473f;padding:3px}
++.studio-film-shot[data-playing=true]{box-shadow:inset 0 -5px #ffcc79}
++.studio-film-frame{height:42px;flex:none;background:#111b24;border-radius:4px;display:grid;place-items:center;overflow:hidden;font-size:.7rem;color:#b9cedc}
++.studio-film-frame img{width:100%;height:100%;min-height:0;object-fit:cover}
++.studio-film-shot-name{font-size:.79rem;line-height:1.15;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
++.studio-film-shot-time{font-size:.68rem;color:#c3d7e3;white-space:nowrap}
++.studio-film-sound{margin-top:4px;min-height:25px}
++.studio-film-audio{position:absolute;box-sizing:border-box;height:23px;background:#304962;border:1px solid #638aaf;border-radius:4px;padding:2px 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:.75rem}
++.studio-film-lane-label.sound{display:block;margin-top:8px}
++.studio-film-timeline [hidden]{display:none!important}
++`;
++
++const duration=clip=>clip.outMs-clip.inMs;
++const seconds=ms=>`${Number((ms/1000).toFixed(3))} s`;
++
++function waitForMedia(video,event,signal){
++ return new Promise((resolve,reject)=>{
++  signal.throwIfAborted();
++  function finish(error){
++   clearTimeout(timer);
++   video.removeEventListener(event,onReady);
++   video.removeEventListener('error',onError);
++   signal.removeEventListener('abort',onAbort);
++   if(error)reject(error);else resolve();
++  }
++  const onReady=()=>finish(),onError=()=>finish(Error('THUMBNAIL_MEDIA_UNAVAILABLE'));
++  const onAbort=()=>finish(signal.reason);
++  const timer=setTimeout(onError,5000);
++  video.addEventListener(event,onReady);
++  video.addEventListener('error',onError);
++  signal.addEventListener('abort',onAbort,{once:true});
++ });
++}
++
++async function captureFrame(doc,blob,clip,signal){
++ signal.throwIfAborted();
++ const video=doc.createElement('video'),url=URL.createObjectURL(blob);
++ try{
++  video.muted=true;
++  video.playsInline=true;
++  video.preload='auto';
++  const metadata=waitForMedia(video,'loadedmetadata',signal);
++  video.src=url;
++  await metadata;
++  const time=(clip.inMs+clip.outMs)/2000;
++  if(!Number.isFinite(video.duration)||time>=video.duration)throw Error('THUMBNAIL_TRIM_UNAVAILABLE');
++  const seeked=waitForMedia(video,'seeked',signal);
++  video.currentTime=time;
++  await seeked;
++  signal.throwIfAborted();
++  const canvas=doc.createElement('canvas');
++  canvas.width=160;
++  canvas.height=Math.max(1,Math.min(160,Math.round(160*video.videoHeight/video.videoWidth)));
++  canvas.getContext('2d').drawImage(video,0,0,canvas.width,canvas.height);
++  return canvas.toDataURL('image/jpeg',.76);
++ }finally{
++  video.removeAttribute('src');
++  video.load();
++  URL.revokeObjectURL(url);
++ }
++}
++
++export function mountSavedShotTimeline({root,client,onSelect}){
++ const doc=root.ownerDocument;
++ const make=(tag,text='',name='')=>{
++  const node=doc.createElement(tag);
++  node.textContent=text;
++  if(name)node.className=name;
++  return node;
++ };
++ const section=make('section','','studio-film-timeline');
++ section.setAttribute('aria-label','Visual shot timeline');
++ section.hidden=true;
++ const summary=make('p','','studio-film-summary');
++ const state=make('div','','studio-film-state');
++ state.setAttribute('aria-live','polite');
++ const selectedLabel=make('span','','studio-film-selected');
++ const playingLabel=make('span','','studio-film-playing');
++ state.append(selectedLabel,playingLabel);
++ const viewport=make('div','','studio-film-scroll');
++ const scale=make('div','','studio-film-scale');
++ const picture=make('div','','studio-film-picture'),sound=make('div','','studio-film-sound');
++ picture.setAttribute('role','group');picture.setAttribute('aria-label','Picture shots');
++ sound.setAttribute('role','group');sound.setAttribute('aria-label','Soundtrack');
++ const soundLabel=make('span','Soundtrack','studio-film-lane-label sound');
++ scale.append(make('span','Picture','studio-film-lane-label'),picture,soundLabel,sound);
++ viewport.append(scale);
++ section.append(make('style',styles),make('h3','Visual shot timeline'),summary,state,viewport);
++ root.append(section);
++
++ let digest,selected,playing,session,visibility,filmEnd=0,shortest=Infinity;
++ const cards=new Map();
++ const place=(node,clip)=>{
++  node.style.left=`${100*clip.startMs/filmEnd}%`;
++  node.style.width=`${100*duration(clip)/filmEnd}%`;
++ };
++ function size(){
++  if(!filmEnd)return;
++  const scaledWidth=Math.min(2000000,filmEnd*Math.max(.06,68/shortest));
++  scale.style.width=`${Math.max(viewport.clientWidth,scaledWidth)}px`;
++ }
++ const resize=new ResizeObserver(size);
++ resize.observe(viewport);
++
++ function showStates(){
++  for(const [id,{button}] of cards){
++   button.setAttribute('aria-pressed',String(id===selected));
++   if(id===playing)button.dataset.playing='true';
++   else delete button.dataset.playing;
++  }
++  selectedLabel.textContent=cards.has(selected)?'Selected · '+cards.get(selected).title:'';
++  playingLabel.textContent=cards.has(playing)?'Playing · '+cards.get(playing).title:'';
++ }
++ function showWithinTimeline(button){
++  const item=button.getBoundingClientRect(),rail=viewport.getBoundingClientRect();
++  if(item.left<rail.left)viewport.scrollLeft+=item.left-rail.left;
++  else if(item.right>rail.right)viewport.scrollLeft+=item.right-rail.right;
++ }
++ function stop(){
++  visibility?.disconnect();visibility=null;
++  session?.abort.abort();session=null;
++  cards.clear();picture.replaceChildren();sound.replaceChildren();
++  playing=null;
++ }
++ function loadVisible(task){
++  while(task.active<2&&task.queue.size){
++   const card=task.queue.values().next().value;
++   task.queue.delete(card);
++   card.started=true;
++   task.active++;
++   void (async()=>{
++    try{
++     const {familyId,versionId}=card.clip;
++     const blob=await client.assetPreview({familyId,versionId},task.abort.signal);
++     const frame=await captureFrame(doc,blob,card.clip,task.abort.signal);
++     if(task!==session)return;
++     const image=make('img');
++     image.alt='';image.src=frame;
++     card.thumb.replaceChildren(image);
++     card.button.dataset.thumbnail='ready';
++    }catch{
++     if(task===session){
++      card.thumb.textContent='No thumbnail';
++      card.button.dataset.thumbnail='unavailable';
++     }
++    }finally{
++     task.active--;
++     if(task===session)loadVisible(task);
++    }
++   })();
++  }
++ }
++ function bind(cut){
++  if(cut?.cutDigest===digest)return;
++  stop();
++  digest=cut?.cutDigest;
++  selected=null;
++  section.hidden=!cut;
++  if(!cut)return;
++  const ordered=[...cut.clips].sort((a,b)=>a.startMs-b.startMs);
++  const shots=ordered.filter(clip=>clip.track==='video');
++  filmEnd=Math.max(...ordered.map(clip=>clip.startMs+duration(clip)));
++  shortest=Math.min(...shots.map(duration));
++  summary.textContent=`Choose where to work · ${seconds(filmEnd)}`;
++  const task={abort:new AbortController(),queue:new Set(),active:0};
++  session=task;
++  visibility=new IntersectionObserver(entries=>{
++   if(task!==session)return;
++   for(const entry of entries){
++    const card=cards.get(entry.target.dataset.timelineShot);
++    if(!card||card.started)continue;
++    if(entry.isIntersecting)task.queue.add(card);
++    else task.queue.delete(card);
++   }
++   loadVisible(task);
++  },{root:viewport});
++  shots.forEach((clip,index)=>{
++   const title=readableCutName(clip.versionId);
++   const button=make('button','','studio-film-shot');
++   button.type='button';button.title=title;
++   button.dataset.timelineShot=clip.clipId;
++   button.setAttribute('aria-label',`${title}, ${seconds(clip.startMs)} to ${seconds(clip.startMs+duration(clip))}`);
++   button.onclick=()=>onSelect(clip.clipId);
++   button.addEventListener('keydown',event=>{
++    const direction=event.key==='ArrowLeft'?-1:event.key==='ArrowRight'?1:0;
++    if(!direction)return;
++    event.preventDefault();
++    const next=cards.get(shots[index+direction]?.clipId)?.button;
++    if(next){next.focus({preventScroll:true});showWithinTimeline(next);}
++   });
++   const thumb=make('span','Picture','studio-film-frame');
++   thumb.setAttribute('aria-hidden','true');
++   button.append(thumb,make('strong',title,'studio-film-shot-name'),
++    make('span',`${seconds(clip.startMs)} · ${seconds(duration(clip))}`,'studio-film-shot-time'));
++   place(button,clip);
++   picture.append(button);
++   cards.set(clip.clipId,{clip,title,button,thumb,started:false});
++   visibility.observe(button);
++  });
++  const lanes=[];
++  for(const clip of ordered.filter(item=>item.track==='audio')){
++   const name=readableCutName(clip.versionId);
++   const item=make('div',`${name} · ${seconds(duration(clip))}`,'studio-film-audio');
++   item.title=`${name} · ${seconds(clip.startMs)} to ${seconds(clip.startMs+duration(clip))}`;
++   let lane=lanes.findIndex(end=>end<=clip.startMs);
++   if(lane===-1)lane=lanes.length;
++   lanes[lane]=clip.startMs+duration(clip);
++   item.style.top=`${lane*25}px`;
++   place(item,clip);sound.append(item);
++  }
++  sound.hidden=soundLabel.hidden=!lanes.length;
++  sound.style.height=`${25*lanes.length}px`;
++  viewport.scrollLeft=0;
++  size();showStates();
++ }
++ return {bind,
++  setSelected(id){selected=id;showStates();},
++  setPlaying(id){
++   playing=id;
++   showStates();
++   const item=cards.get(id)?.button;
++   if(item)showWithinTimeline(item);
++  },
++  dispose(){stop();resize.disconnect();section.remove();},
++ };
++}
+diff --git a/src/components/studio/mentor/creative-assets/SceneReviewView.mjs b/src/components/studio/mentor/creative-assets/SceneReviewView.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b9f662aa15e98aba91c51075294c0a556b7cf091
+--- /dev/null
++++ b/src/components/studio/mentor/creative-assets/SceneReviewView.mjs
+@@ -0,0 +1,223 @@
++import {mountShotVersionCarousel} from './ShotVersionCarousel.mjs';
++import {readableCutName} from './SavedCutsView.mjs';
++
++export function mountSceneReview({root,client,getShot,canRevise=()=>true,savedPacing,savedRevisions,onSaved,onTimeline}) {
++  const doc=root.ownerDocument;
++  const element=(tag,text='')=>{
++    const node=doc.createElement(tag);
++    node.textContent=text;
++    return node;
++  };
++  const section=element('section');
++  section.setAttribute('aria-label','Scene and shot review');
++  const heading=element('h3','Scene and shot review');
++  heading.style.margin='12px 0 0';
++  section.append(heading);
++  const selected=element('p');
++  const carouselRoot=element('div');
++  const status=element('p');
++  status.setAttribute('aria-live','polite');
++  const results=element('div');
++  const draftNotice=element('p','Save or restore timeline edits before creating an alternative cut.');
++  draftNotice.hidden=true;
++  const pacingDrafts=new Map(savedPacing);
++  const revisionDrafts=new Map(savedRevisions);
++  let activeShot=null, nameEdited=false, generatedId=null;
++  const pacingLabel=element('label','Pacing intent ');
++  const pacing=element('select');
++  for(const [value,label] of [['','No pacing direction'],['hold-reaction','Hold on a reaction'],['sustain-motion','Keep the action moving']]) {
++    const option=element('option',label);
++    option.value=value;
++    pacing.append(option);
++  }
++  pacingLabel.append(pacing);
++  pacing.addEventListener('change',()=>{
++    if(activeShot===null)return;
++    if(pacing.value)pacingDrafts.set(activeShot,pacing.value);
++    else pacingDrafts.delete(activeShot);
++    invalidate();
++  });
++  const revision=element('fieldset');
++  revision.append(element('legend','Review a replacement shot'));
++  revision.append(element('p','Import the replacement as a new version with the original shot’s version as its parent.'));
++  const textInput=(label,value='',container=revision)=>{
++    const field=element('label',label+' ');
++    const input=element('input');
++    input.value=value;
++    input.maxLength=128;
++    field.append(input);
++    container.append(field);
++    input.addEventListener('input',()=>{
++      if(input===displayName)nameEdited=true;
++      rememberRevision();
++      invalidate();
++    });
++    return input;
++  };
++  const version=textInput('Replacement version ID');
++  const offset=textInput('Replacement source start (ms)','0');
++  offset.inputMode='numeric';
++  const displayName=textInput('Alternative cut name');
++  displayName.maxLength=80;
++  displayName.className='studio-alternative-cut-name';
++  const advanced=element('details');
++  advanced.append(element('summary','Advanced cut ID'));
++  const destination=textInput('New revision cut ID','',advanced);
++  revision.append(advanced);
++  const button=(label,run)=>{
++    const control=element('button',label);
++    control.type='button';
++    control.onclick=run;
++    return control;
++  };
++  const review=button('Review selected shot',()=>void runReview());
++  const propose=button('Create alternative cut',()=>void runReview(true));
++  revision.append(propose);
++  section.append(selected,carouselRoot,pacingLabel,review,revision,draftNotice,status,results);
++  root.append(section);
++  let pending,closed=false;
++  const carousel=mountShotVersionCarousel({root:carouselRoot,client,pacingControl:pacingLabel,getOffset:()=>/^\d+$/.test(offset.value)?Number(offset.value):NaN,
++    onTimeline,onSelection(next){
++      version.value=next===getShot()?.versionId?'':next;
++      rememberRevision();
++      invalidate();
++    }});
++  version.addEventListener('change',()=>carousel.select(version.value));
++  offset.addEventListener('input',()=>carousel.stopContext());
++
++  function rememberRevision() {
++    if(activeShot===null)return;
++    const data={version:version.value,offset:offset.value,destination:destination.value,
++      name:nameEdited?displayName.value:null,generatedId};
++    if(data.version||data.destination||data.name!==null||data.generatedId||data.offset!=='0')revisionDrafts.set(activeShot,data);
++    else revisionDrafts.delete(activeShot);
++  }
++
++  function invalidate() {
++    pending?.abort();
++    pending=null;
++    results.replaceChildren();
++    status.textContent='';
++    const shot=getShot();
++    const nextShot=shot ? JSON.stringify([shot.cutId,shot.cutDigest,shot.clipId]) : null;
++    if(nextShot!==activeShot){
++      const saved=revisionDrafts.get(nextShot);
++      version.value=saved?.version??'';
++      offset.value=saved?.offset??'0';
++      destination.value=saved?.destination??'';
++      generatedId=saved?.generatedId??null;
++      nameEdited=typeof saved?.name==='string';
++      displayName.value=saved?.name??'';
++    }
++    activeShot=nextShot;
++    if(!nameEdited)displayName.value=version.value?readableCutName(version.value).slice(0,80):'';
++    carousel.bind(shot);
++    pacing.disabled=!shot;
++    pacing.value=pacingDrafts.get(activeShot) ?? '';
++    selected.hidden=Boolean(shot);
++    selected.textContent=shot
++      ? `Selected shot: ${shot.familyId}/${shot.versionId}`
++      : 'Load or save a cut and select a video clip in the timeline.';
++    review.disabled=!shot;
++    propose.disabled=!shot||!canRevise();
++    draftNotice.hidden=!shot||canRevise();
++  }
++
++  function range(sample) {
++    return `${sample.startMs}–${sample.endMs} ms on the timeline`;
++  }
++
++  async function perform(action,onSuccess,onError) {
++    if(pending||closed)return;
++    const attempt=new AbortController();
++    pending=attempt;
++    review.disabled=propose.disabled=true;
++    try {
++      const result=await action(attempt.signal);
++      if(pending===attempt&&!closed)onSuccess(result);
++    } catch {
++      if(pending===attempt&&!closed)status.textContent=onError;
++    } finally {
++      if(pending===attempt){
++        pending=null;
++        review.disabled=!getShot();
++        propose.disabled=review.disabled||!canRevise();
++      }
++    }
++  }
++
++  async function runReview(withReplacement=false) {
++    const shot=getShot();
++    if(!shot||pending||(withReplacement&&!canRevise()))return;
++    const {cutId,cutDigest,clipId}=shot;
++    const request={cutId,cutDigest,clipId};
++    if(pacing.value)request.pacingIntent=pacing.value;
++    if(!withReplacement){
++      const viewed=carousel.selection();
++      if(!viewed){status.textContent='Enter a valid source start for the selected version.';return;}
++      Object.assign(request,viewed);
++    }
++    results.replaceChildren();
++    if(withReplacement) {
++      const name=displayName.value.trim();
++      if(!version.value||!name||!/^\d+$/.test(offset.value)){
++        status.textContent='Choose a replacement version, a source start in milliseconds, and a name for the alternative.';
++        return;
++      }
++      const alternativeCutId=destination.value.trim()||(generatedId??='cut-'+crypto.randomUUID());
++      rememberRevision();
++      Object.assign(request,{replacementVersionId:version.value,replacementInMs:Number(offset.value),alternativeCutId,displayName:name});
++    }
++    status.textContent='Inspecting the saved media locally…';
++    await perform(signal=>client.reviewScene(request,signal),result=>{
++      status.textContent='';
++      results.append(element('h4','Audiovisual findings'),
++        element('p',`Video ${result.video.versionId} sampled at ${range(result.video.sample)}.`),
++        element('p',result.approval.cutId===request.cutId?'The reviewed cut is currently approved.':'The reviewed cut has no current approval.'));
++      if(result.video.sample.endMs<result.video.startMs+result.video.outMs-result.video.inMs) {
++        results.append(element('p','The sample covers part of the shot. Use playback to check the remaining footage.'));
++      }
++      for(const track of result.audio) {
++        results.append(element('p',`Audio ${track.familyId}/${track.versionId} sampled at ${range(track.sample)}.`));
++      }
++      if(result.findings.length) {
++        const list=element('ul');
++        for(const item of result.findings)list.append(element('li',item));
++        results.append(list);
++      } else results.append(element('p','No technical flags were detected in this sample.'));
++      if(result.pacingAdvice){
++        const direction=pacing.selectedOptions[0].textContent;
++        results.append(element('h4',`Pacing advice · ${result.video.versionId}`),element('p',direction),element('p',result.pacingAdvice));
++      }
++      results.append(element('p','Check action, lighting, dialogue and sound across both cuts in playback.'));
++      if(result.proposal) {
++        const {displayName,replacement,confirmation}=result.proposal;
++        const save=button('Confirm and save alternative cut',()=>void saveRevision({...request,confirmation},save));
++        results.append(element('h4','Proposed shot replacement'),
++          element('p',`${shot.familyId}/${shot.versionId} → ${replacement.familyId}/${replacement.versionId}. Save as “${displayName}”.`),
++          element('p',`Replacement sampled at ${range(replacement.sample)}. The existing shot duration and audio placement are preserved.`),
++          element('p','Approve the saved alternative separately when it is ready for rendering.'));
++        if(result.proposal.pacingAdvice)results.append(element('h4',`Pacing advice · ${replacement.versionId}`),
++          element('p',pacing.selectedOptions[0].textContent),element('p',result.proposal.pacingAdvice));
++        results.append(save);
++      }
++    },'Review unavailable. Check the saved media, shot range, and replacement parent, then try again.');
++  }
++
++  async function saveRevision(request,save) {
++    if(pending||!getShot()||!canRevise())return;
++    save.disabled=true;
++    status.textContent='Saving the reviewed alternative…';
++    await perform(signal=>client.saveShotRevision(request,signal),result=>{
++      results.replaceChildren();
++      status.textContent=`“${result.displayName}” saved to Saved cuts.`;
++      generatedId=null;
++      rememberRevision();
++      onSaved?.(result);
++    },'The alternative was not confirmed. Review the shot replacement again if the review expired or approval changed.');
++    save.disabled=false;
++  }
++
++  invalidate();
++  return {invalidate,reveal:carousel.reveal,refreshVersions:()=>carousel.bind(getShot(),true),snapshot:()=>pacingDrafts.size ? [...pacingDrafts] : null,revisionSnapshot:()=>revisionDrafts.size?[...revisionDrafts]:null,dispose(){closed=true;pending?.abort();carousel.dispose();section.remove();}};
++}
+diff --git a/src/components/studio/mentor/creative-assets/ShotContextPlayback.mjs b/src/components/studio/mentor/creative-assets/ShotContextPlayback.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2e0df56cf63979623594021226331193645bd612
+--- /dev/null
++++ b/src/components/studio/mentor/creative-assets/ShotContextPlayback.mjs
+@@ -0,0 +1,163 @@
++// Context playback schedules the cut's separate audio tracks once, across
++// picture changes, using their original source and timeline offsets.
++export function createShotContextPlayback({client,stage,onProgress,onFailure}) {
++  let active=null;
++
++  function stop() {
++    const session=active;
++    if(!session)return;
++    active=null;
++    session.request.abort();
++    cancelAnimationFrame(session.frame);
++    for(const source of session.audio) {
++      try { source.stop(); } catch { /* The track may have already ended. */ }
++      source.disconnect();
++    }
++    for(const [video,url] of session.video) {
++      video.pause();
++      video.removeAttribute('src');
++      video.load();
++      URL.revokeObjectURL(url);
++    }
++    void session.clock.close().catch(()=>{});
++    stage.replaceChildren();
++    stage.hidden=true;
++    onProgress(null);
++  }
++
++  function waitFor(video,event,signal) {
++    return new Promise((resolve,reject)=>{
++      if(signal.aborted){reject(signal.reason);return;}
++      const timeout=setTimeout(()=>finish(Error('PLAYBACK_MEDIA_TIMEOUT')),8000);
++      const loaded=()=>finish();
++      const failed=()=>finish(Error('PLAYBACK_MEDIA_UNAVAILABLE'));
++      const cancelled=()=>finish(signal.reason);
++      function finish(error) {
++        clearTimeout(timeout);
++        video.removeEventListener(event,loaded);
++        video.removeEventListener('error',failed);
++        signal.removeEventListener('abort',cancelled);
++        if(error)reject(error);
++        else resolve();
++      }
++      video.addEventListener(event,loaded,{once:true});
++      video.addEventListener('error',failed,{once:true});
++      signal.addEventListener('abort',cancelled,{once:true});
++    });
++  }
++
++  async function prepareVideo(session,segment,asset) {
++    const {request:{signal}}=session;
++    const blob=await asset(segment);
++    signal.throwIfAborted();
++    const video=stage.ownerDocument.createElement('video');
++    video.muted=true;
++    video.playsInline=true;
++    video.preload='auto';
++    video.hidden=true;
++    video.dataset.clipId=segment.clipId;
++    video.dataset.versionId=segment.versionId;
++    const url=URL.createObjectURL(blob);
++    session.video.set(video,url);
++    stage.append(video);
++    const metadata=waitFor(video,'loadedmetadata',signal);
++    video.src=url;
++    await metadata;
++    if(video.duration*1000+25<segment.outMs)throw Error('PLAYBACK_VIDEO_RANGE');
++    if(segment.inMs!==0){
++      const seeked=waitFor(video,'seeked',signal);
++      video.currentTime=segment.inMs/1000;
++      await seeked;
++    }
++    if(video.readyState<2)await waitFor(video,'loadeddata',signal);
++    return video;
++  }
++
++  async function play(input) {
++    stop();
++    const Clock=globalThis.AudioContext||globalThis.webkitAudioContext;
++    let session;
++    try {
++      const clock=new Clock();
++      session={clock,request:new AbortController(),frame:null,audio:[],video:new Map()};
++      active=session;
++      const {signal}=session.request;
++      // Resume while the button gesture is active, before fetching media.
++      const resumed=clock.resume();
++      const [plan]=await Promise.all([client.planShotPlayback(input,signal),resumed]);
++      signal.throwIfAborted();
++      const assets=new Map();
++      function asset({familyId,versionId}) {
++        const key=familyId+'/'+versionId;
++        if(!assets.has(key))assets.set(key,client.assetPreview({familyId,versionId},signal));
++        return assets.get(key);
++      }
++
++      const pictures=await Promise.all(plan.video.map(segment=>prepareVideo(session,segment,asset)));
++      const buffers=new Map();
++      const decoded=[];
++      // Decode each distinct audio asset once and bound peak decode concurrency.
++      for(const part of plan.audio) {
++        const key=part.familyId+'/'+part.versionId;
++        if(!buffers.has(key)){
++          const bytes=await (await asset(part)).arrayBuffer();
++          signal.throwIfAborted();
++          buffers.set(key,await clock.decodeAudioData(bytes));
++        }
++        const buffer=buffers.get(key);
++        if(buffer.duration*1000+25<part.outMs)throw Error('PLAYBACK_AUDIO_RANGE');
++        decoded.push({part,buffer});
++      }
++      signal.throwIfAborted();
++      const gain=clock.createGain();
++      // Keep overlapping layers within headroom without a gain change at a picture cut.
++      const overlap=Math.max(1,...plan.audio.map(({startMs})=>plan.audio.filter(part=>
++        part.startMs<=startMs&&startMs<part.startMs+part.outMs-part.inMs).length));
++      gain.gain.value=1/overlap;
++      gain.connect(clock.destination);
++      const start=clock.currentTime+0.06;
++      for(const {part,buffer} of decoded){
++        const source=clock.createBufferSource();
++        source.buffer=buffer;
++        source.connect(gain);
++        session.audio.push(source);
++        source.start(start+(part.startMs-plan.from)/1000,part.inMs/1000,(part.outMs-part.inMs)/1000);
++      }
++      let last=-2;
++      function tick(){
++        if(active!==session)return;
++        const now=plan.from+(clock.currentTime-start)*1000;
++        if(now>=plan.to){stop();return;}
++        if(now>=plan.from){
++          const current=plan.video.findIndex(part=>now>=part.startMs&&now<part.startMs+part.outMs-part.inMs);
++          if(current!==last){
++            const prior=pictures[last];
++            if(prior){prior.pause();prior.hidden=true;}
++            const picture=pictures[current];
++            if(picture){
++              const part=plan.video[current];
++              // Reposition only if a delayed animation frame crossed well into the segment.
++              const target=(part.inMs+now-part.startMs)/1000;
++              if(Math.abs(picture.currentTime-target)>0.075)picture.currentTime=target;
++              picture.hidden=false;
++              void picture.play().catch(()=>{if(active===session&&!picture.hidden){stop();onFailure();}});
++            }
++            last=current;
++            onProgress(plan.video[current]??{role:'gap'});
++          }
++          const picture=pictures[current], part=plan.video[current];
++          if(picture&&!picture.seeking&&Math.abs(picture.currentTime-(part.inMs+now-part.startMs)/1000)>0.15){
++            picture.currentTime=(part.inMs+now-part.startMs)/1000;
++          }
++        }
++        session.frame=requestAnimationFrame(tick);
++      }
++      stage.hidden=false;
++      session.frame=requestAnimationFrame(tick);
++    } catch {
++      if(!session||active===session){stop();onFailure();}
++    }
++  }
++
++  return {play,stop};
++}
+diff --git a/src/components/studio/mentor/creative-assets/ShotVersionCarousel.mjs b/src/components/studio/mentor/creative-assets/ShotVersionCarousel.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ac821cbfc325c1fc40e02ac8d644b39f3820f082
+--- /dev/null
++++ b/src/components/studio/mentor/creative-assets/ShotVersionCarousel.mjs
+@@ -0,0 +1,313 @@
++import {createShotContextPlayback} from './ShotContextPlayback.mjs';
++
++const styles=`
++.studio-shot-carousel{--shot-base:#141c24;--shot-border:#374958;--shot-accent:#8ce3c0;padding:clamp(12px,3vw,26px);background:var(--shot-base);color:#eaf4ff;border:1px solid var(--shot-border);border-radius:18px;margin:16px 0;max-width:56rem}
++.studio-shot-carousel [hidden]{display:none!important}
++.studio-shot-header{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px 20px;margin-bottom:10px}
++.studio-shot-header h4,.studio-shot-header p,.studio-shot-rail p{margin:0}
++.studio-shot-purpose{margin:0 0 7px;color:#c4d6e3;font-size:.88rem}
++.studio-shot-approval{color:var(--shot-accent)}
++.studio-shot-stage,.studio-shot-context{position:relative;aspect-ratio:16/9;overflow:hidden;background:#080d12;border-radius:12px;isolation:isolate}
++.studio-shot-stage:empty{aspect-ratio:auto}
++.studio-shot-stage video,.studio-shot-context video{width:100%;height:100%;display:block;object-fit:contain}
++.studio-shot-context-label{position:absolute;top:12px;left:12px;background:#0e171eea;border:1px solid var(--shot-border);border-radius:6px;padding:5px 9px;pointer-events:none}
++.studio-shot-rail{display:flex;gap:10px;align-items:center;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin;touch-action:pan-y;padding:4px 0;margin-top:10px}
++.studio-shot-card{flex:0 0 clamp(100px,25%,180px);min-width:0;text-align:left;padding:0!important;overflow:hidden;background:#202d39!important;color:#eaf4ff!important;border:1px solid var(--shot-border)!important;border-radius:9px!important}
++.studio-shot-card[aria-pressed=true]{flex-basis:clamp(150px,39%,270px);border:2px solid var(--shot-accent)!important}
++.studio-shot-thumb{display:block;aspect-ratio:16/7;background:#0d171c;overflow:hidden}
++.studio-shot-thumb video{width:100%;height:100%;object-fit:cover;pointer-events:none}
++.studio-shot-card span:last-child{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:6px 8px}
++.studio-shot-nav{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px}
++.studio-shot-nav button{border-radius:7px;padding:7px 10px;color:#eaf4ff;background:#233443;border:1px solid var(--shot-border)}
++.studio-shot-nav button:disabled{opacity:.45}
++.studio-shot-carousel :focus-visible{outline:2px solid var(--shot-accent);outline-offset:2px}
++[data-shot-context-active=true]{outline:2px solid #2a9d78;outline-offset:2px}
++@media(max-width:520px){.studio-shot-carousel{border-radius:12px}.studio-shot-card{flex-basis:32%}.studio-shot-card[aria-pressed=true]{flex-basis:64%}}
++`;
++
++export function mountShotVersionCarousel({root,client,pacingControl,onSelection,onTimeline,getOffset}) {
++  const doc=root.ownerDocument;
++  const make=(tag,text='',className='')=>{
++    const node=doc.createElement(tag);
++    node.textContent=text;
++    if(className)node.className=className;
++    return node;
++  };
++  const section=make('section','','studio-shot-carousel');
++  section.setAttribute('aria-label','Shot versions');
++  section.tabIndex=-1;
++  section.hidden=true;
++  section.append(make('style',styles));
++  const header=make('header','','studio-shot-header');
++  const viewing=make('h4');
++  const approved=make('p','','studio-shot-approval');
++  header.append(viewing,approved,pacingControl);
++  const player=make('div','','studio-shot-stage');
++  const contextWrap=make('div');
++  const contextStage=make('div','','studio-shot-context');
++  const contextLabel=make('span','','studio-shot-context-label');
++  contextWrap.append(contextStage);
++  contextStage.hidden=true;
++  const navigation=make('div','','studio-shot-nav');
++  const rail=make('div','','studio-shot-rail');
++  rail.setAttribute('aria-label','Browse shot versions');
++  rail.setAttribute('role','group');
++  rail.tabIndex=0;
++  const status=make('p');
++  status.setAttribute('aria-live','polite');
++  const button=(text,action)=>{
++    const node=make('button',text);
++    node.type='button';
++    node.onclick=action;
++    return node;
++  };
++  const previous=button('Previous version',()=>step(-1));
++  const next=button('Next version',()=>step(1));
++  const play=button('Play in context',()=>{
++    const input=selection();
++    if(!input)return;
++    solo?.pause();
++    advancing=true;
++    status.textContent='Loading picture and timeline audio…';
++    void context.play(input);
++    syncButtons();
++  });
++  const stop=button('Stop context',stopContext);
++  const retry=button('Retry version',()=>draw());
++  navigation.append(previous,next,play,stop,retry);
++  section.append(make('p','Choose which version to preview.','studio-shot-purpose'),header,player,contextWrap,navigation,rail,status);
++  root.append(section);
++
++  let shot,key,viewed,catalog=[],cursor=null,approvedVersion;
++  let listTask,mediaTask,solo,advancing=false,touchStart,closed=false;
++  const urls=new Map();
++  const failed=new Set();
++  const context=createShotContextPlayback({client,stage:contextStage,onProgress:part=>{
++    onTimeline(part?.clipId??null);
++    player.hidden=Boolean(part);
++    if(part){
++      advancing=true;
++      status.textContent='';
++      contextLabel.textContent=part.role==='gap'?'Timeline gap':
++        {before:'Previous shot',selected:'Selected shot',after:'Following shot'}[part.role];
++      contextStage.append(contextLabel);
++    }else{
++      advancing=false;
++    }
++    syncButtons();
++  },onFailure:()=>{
++    advancing=false;
++    status.textContent=`Context unavailable for ${viewed}. Check the saved trims and private media.`;
++    syncButtons();
++  }});
++
++  function identity() {
++    return shot&&{cutId:shot.cutId,cutDigest:shot.cutDigest,clipId:shot.clipId};
++  }
++
++  function selection() {
++    if(!shot||!viewed)return null;
++    const input={...identity(),viewVersionId:viewed};
++    if(viewed!==shot.versionId){
++      input.viewInMs=getOffset();
++      if(!Number.isSafeInteger(input.viewInMs))return null;
++    }else{
++      input.viewInMs=shot.inMs;
++    }
++    return input;
++  }
++
++  function syncButtons() {
++    const index=catalog.indexOf(viewed);
++    const multiple=catalog.length>1||Boolean(cursor);
++    previous.hidden=next.hidden=!multiple;
++    previous.disabled=index<=0||Boolean(listTask);
++    next.disabled=Boolean(listTask)||(index===catalog.length-1&&!cursor);
++    play.disabled=!selection()||failed.has(viewed)||advancing;
++    stop.hidden=!advancing;
++    retry.hidden=!failed.has(viewed);
++    rail.hidden=!multiple;
++  }
++
++  function stopContext() {
++    context.stop();
++    advancing=false;
++    syncButtons();
++  }
++
++  function clearMedia() {
++    mediaTask?.abort();
++    mediaTask=null;
++    for(const [video,url] of urls){
++      video.pause();
++      video.removeAttribute('src');
++      video.load();
++      URL.revokeObjectURL(url);
++    }
++    urls.clear();
++    player.replaceChildren();
++    solo=null;
++  }
++
++  function reset() {
++    stopContext();
++    listTask?.abort();
++    listTask=null;
++    clearMedia();
++    rail.replaceChildren();
++    status.textContent='';
++    failed.clear();
++  }
++
++  function showCard(video,url,versionId,task,main) {
++    if(mediaTask!==task)return;
++    urls.set(video,url);
++    video.preload='auto';
++    video.playsInline=true;
++    video.muted=true;
++    video.controls=main;
++    if(main){
++      video.addEventListener('error',()=>{
++        if(mediaTask!==task)return;
++        failed.add(versionId);
++        status.textContent=`Version ${versionId} could not be played.`;
++        syncButtons();
++      });
++    }
++    video.src=url;
++  }
++
++  async function loadMedia(video,versionId,task,assets,main=false) {
++    try{
++      if(!assets.has(versionId))assets.set(versionId,client.assetPreview({familyId:shot.familyId,versionId},task.signal));
++      const blob=await assets.get(versionId);
++      if(mediaTask===task)showCard(video,URL.createObjectURL(blob),versionId,task,main);
++    }catch{
++      if(main&&mediaTask===task){
++        failed.add(versionId);
++        status.textContent=`Version ${versionId} could not be loaded.`;
++        syncButtons();
++      }
++    }
++  }
++
++  function draw({focus=false}={}) {
++    clearMedia();
++    if(!shot||!viewed)return;
++    failed.delete(viewed);
++    const task=new AbortController();
++    mediaTask=task;
++    const assets=new Map();
++    const focused=catalog.indexOf(viewed);
++    viewing.textContent='Viewing · '+viewed;
++    approved.textContent=approvedVersion===undefined?'':approvedVersion===null?'No approved version':'Approved · '+approvedVersion;
++    status.textContent='';
++    solo=make('video');
++    solo.setAttribute('aria-label','Selected version preview');
++    player.append(solo);
++    void loadMedia(solo,viewed,task,assets,true);
++    let focusedCard;
++    rail.replaceChildren(...catalog.map((versionId,index)=>{
++      const card=button('',()=>select(versionId,true));
++      card.className='studio-shot-card';
++      card.setAttribute('aria-pressed',String(versionId===viewed));
++      card.setAttribute('aria-label',versionId+(versionId===approvedVersion?', approved':''));
++      const thumb=make('span','','studio-shot-thumb');
++      if(Math.abs(index-focused)<=1){
++        const preview=make('video');
++        preview.setAttribute('aria-hidden','true');
++        thumb.append(preview);
++        void loadMedia(preview,versionId,task,assets);
++      }
++      card.append(thumb,make('span',versionId+(versionId===approvedVersion?' · Approved':'')));
++      if(index===focused)focusedCard=card;
++      return card;
++    }));
++    syncButtons();
++    if(focusedCard){
++      rail.scrollLeft+=focusedCard.getBoundingClientRect().left-rail.getBoundingClientRect().left-(rail.clientWidth-focusedCard.offsetWidth)/2;
++      if(focus)focusedCard.focus({preventScroll:true});
++    }
++  }
++
++  async function loadPage(after=null,advance=false) {
++    const request=identity();
++    if(!request||listTask)return;
++    const task=new AbortController();
++    listTask=task;
++    syncButtons();
++    try{
++      const data=await client.listShotVersions({...request,after},task.signal);
++      if(task!==listTask)return;
++      if(!Array.isArray(data.versions))throw Error('SHOT_CATALOG_INVALID');
++      const oldLength=catalog.length;
++      catalog=after?[...new Set([...catalog,...data.versions])]:[...new Set([shot.versionId,...data.versions,...catalog])];
++      approvedVersion=data.approvedVersionId;
++      cursor=data.next;
++      if(advance&&catalog.length>oldLength)select(catalog[oldLength],true);
++      else draw();
++    }catch{
++      if(task===listTask)status.textContent=`Version history could not be loaded for ${shot.versionId}.`;
++    }finally{
++      if(task===listTask){listTask=null;syncButtons();}
++    }
++  }
++
++  function select(versionId,focus=false) {
++    if(closed||versionId===viewed||!catalog.includes(versionId))return;
++    stopContext();
++    viewed=versionId;
++    onSelection(viewed);
++    draw({focus});
++  }
++
++  function step(direction) {
++    const index=catalog.indexOf(viewed)+direction;
++    if(catalog[index])select(catalog[index],true);
++    else if(direction===1&&cursor)void loadPage(cursor,true);
++  }
++
++  rail.addEventListener('keydown',event=>{
++    switch(event.key){
++      case 'ArrowLeft': step(-1); break;
++      case 'ArrowRight': step(1); break;
++      case 'Home': select(catalog[0],true); break;
++      case 'End': select(catalog.at(-1),true); break;
++      default:return;
++    }
++    event.preventDefault();
++  });
++  rail.addEventListener('touchstart',event=>{touchStart=event.changedTouches[0]?.clientX;},{passive:true});
++  rail.addEventListener('touchend',event=>{
++    const delta=event.changedTouches[0]?.clientX-touchStart;
++    touchStart=undefined;
++    if(Math.abs(delta)>=32){
++      if(event.cancelable)event.preventDefault();
++      step(delta<0?1:-1);
++    }
++  });
++  rail.addEventListener('touchcancel',()=>{touchStart=undefined;});
++
++  function bind(value,refresh=false) {
++    const nextKey=value&&JSON.stringify([value.cutId,value.cutDigest,value.clipId]);
++    if(nextKey===key){
++      if(refresh&&value){listTask?.abort();listTask=null;void loadPage();}
++      return;
++    }
++    reset();
++    shot=value;
++    key=nextKey;
++    viewed=shot?.versionId;
++    catalog=viewed?[viewed]:[];
++    cursor=null;
++    approvedVersion=undefined;
++    section.hidden=!shot;
++    if(shot){draw();void loadPage();}
++  }
++
++  return {bind,selection,stopContext,select,reveal(){
++    if(section.hidden)return;
++    section.scrollIntoView({block:'nearest'});
++    section.focus({preventScroll:true});
++  },dispose(){closed=true;reset();section.remove();}};
 +}
 diff --git a/src/components/studio/mentor/creative-assets/TimelineDraft.mjs b/src/components/studio/mentor/creative-assets/TimelineDraft.mjs
 new file mode 100644

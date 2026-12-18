@@ -2,6 +2,7 @@ import {createCreativeAssetAcceptanceMediaRoot,prepareCreativeAssetBrowserCollec
 import {saveStudioAcceptanceCreativeWork,assertStudioAcceptanceCreativeWork} from './verify-studio-creative-work-witness.mjs';
 import assert from 'node:assert/strict';
 import {assertBudgetAuthoritiesDenied,budgetRequest,seedHistoricalBudget,verifyReopenedBudget} from './verify-studio-production-budget-clerk-witness.mjs';
+import {seedEditorWitness,verifyReopenedEditor} from './verify-studio-editor-clerk-witness.mjs';
 import {verifyStudioCreateFilm} from './verify-studio-create-film-witness.mjs';
 import {chromium} from 'playwright';
 import {clerkSetup,setupClerkTestingToken} from '@clerk/testing/playwright';
@@ -414,6 +415,11 @@ async function verify(){
    stage='genuine-budget-historical-fixture';
    budgetFixture=await seedHistoricalBudget({db,projectId:film,ownerId:user.id});
   }
+  let editorFixture;
+  if(creativeAssets){
+   stage='genuine-editor-synthetic-fixture';
+   editorFixture=await seedEditorWitness({base,origin,projectId:film,db,credential:await issue()});
+  }
   stage='genuine-credential-renewal';
   let current=await issue();
   for(let attempt=0;current===first&&attempt<5;attempt++){await sleep(1100);current=await issue();}
@@ -430,7 +436,12 @@ async function verify(){
    assert.deepEqual((await renewed.json()).history[0].forecast.total,budgetFixture.total);
   }
   stage='genuine-remote-revocation';
-  const revocationCredential=productionBudget?await issue():current;
+  if(editorFixture){
+   stage='genuine-editor-renewed-owner-access';
+   await editorFixture.checkAccess(current,200);
+   stage='genuine-remote-revocation';
+  }
+  const revocationCredential=productionBudget||editorFixture?await issue():current;
   await sdk.sessions.revokeSession(sessionId);
   assert.equal((await sdk.sessions.getSession(sessionId)).status,'revoked');
   assert.equal((await composition.verifyCredential(input(revocationCredential))).verified,true);
@@ -440,6 +451,10 @@ async function verify(){
   if(productionBudget){
    stage='genuine-budget-remote-revocation';
    await assertBudgetAuthoritiesDenied(requestBudget,revocationCredential,401,budgetFixture.line);
+  }
+  if(editorFixture){
+   stage='genuine-editor-remote-revocation';
+   await editorFixture.checkAccess(revocationCredential,401);
   }
   stage='revoked-browser-reload';
   await page.reload();await locked.waitFor({timeout:60000});
@@ -470,14 +485,27 @@ async function verify(){
     stage='genuine-budget-fresh-owner';
     await verifyReopenedBudget({page:fresh,request:requestBudget,credential,fixture:budgetFixture});
    }
+   if(editorFixture){
+    stage='genuine-editor-fresh-owner';
+    const editorCredential=await fresh.evaluate(()=>window.Clerk.session.getToken({skipCache:true}));
+    await verifyReopenedEditor({page:fresh,credential:editorCredential,fixture:editorFixture,
+     onStage:boundary=>{stage='genuine-editor-'+boundary;}});
+    console.log('GREEN APPLICATION_STUDIO_GENUINE_EDITOR_REOPENS_NAMED_APPROVED_CUT_AND_PLAYS_CONTEXT');
+    console.log('GREEN APPLICATION_STUDIO_GENUINE_EDITOR_REOPENS_EXACT_PRIVATE_EXPORT');
+   }
    stage='genuine-signout-denial';
-   const signoutCredential=productionBudget
+   const signoutCredential=productionBudget||editorFixture
     ? await fresh.evaluate(()=>window.Clerk.session.getToken({skipCache:true})) : credential;
    await fresh.evaluate(redirectUrl=>window.Clerk.signOut({redirectUrl}),url);
    await fresh.getByRole('status',{name:'Studio authority locked'}).waitFor();
    assert.equal(await fresh.getByRole('region',{name:'Canonical Movie Mentor workspace'}).count(),0);
    assert.equal((await request('/studio/read',null,{projectId:film})).status,401);
    assert.equal((await request('/studio/read',signoutCredential,{projectId:film})).status,401);
+   if(editorFixture){
+    stage='genuine-editor-signout';
+    await editorFixture.checkAccess(null,401);
+    await editorFixture.checkAccess(signoutCredential,401);
+   }
    if(productionBudget){
     stage='genuine-budget-signout';
     assert.equal(await fresh.getByRole('region',{name:'Film budget'}).count(),0);
@@ -489,6 +517,10 @@ async function verify(){
   await withNewSession(foreign.id,async(_page,credential)=>{
    const denied=await request('/studio/read',credential,{projectId:film});
    assert.equal((await denied.json()).ok,false);
+   if(editorFixture){
+    stage='genuine-editor-foreign-owner-denial';
+    await editorFixture.checkAccess(credential,403);
+   }
    if(productionBudget){
     stage='genuine-budget-foreign-owner-denial';
     await assertBudgetAuthoritiesDenied(requestBudget,credential,403,budgetFixture.line);
@@ -501,6 +533,11 @@ async function verify(){
    console.log('GREEN APPLICATION_STUDIO_GENUINE_BUDGET_OWNER_HISTORY_AND_EMPTY_PRICING');
    console.log('GREEN APPLICATION_STUDIO_GENUINE_BUDGET_FOREIGN_SIGNOUT_RENEWAL_REVOCATION');
    console.log('GREEN APPLICATION_STUDIO_GENUINE_BUDGET_ZERO_PROVIDER_RESERVATION_CHARGE_CREATIVE_MUTATION');
+  }
+
+  if(editorFixture){
+   console.log('GREEN APPLICATION_STUDIO_GENUINE_EDITOR_RENEWAL_FOREIGN_SIGNOUT_REVOCATION');
+   console.log('GREEN APPLICATION_STUDIO_GENUINE_EDITOR_BROWSING_NO_WRITES_OR_PROVIDER_SPEND');
   }
 
   console.log('EVIDENCE genuine remote deadline count '+remoteTrace.filter(x=>x.deadline).length);

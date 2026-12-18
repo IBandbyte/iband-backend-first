@@ -55,8 +55,8 @@ jobs:
           git -C frontend checkout --detach FETCH_HEAD
           test "$(git -C frontend rev-parse HEAD)" = 380cae2c893a5bd3bff74092a5a3348fd26fb560
           git -C frontend apply --index --binary "$GITHUB_WORKSPACE/scripts/studio-acceptance-frontend.patch"
-          test "$(git -C frontend write-tree)" = e85dfac38f2332beaac351582372b74d7d89152c
-          test "$(git -C frontend hash-object -t commit --stdin < "$GITHUB_WORKSPACE/scripts/studio-acceptance-frontend.commit")" = 323e9e1e246ba6ca9756f6deade8cbb1b65b89f8
+          test "$(git -C frontend write-tree)" = 5896563f9e9324dbad2f5d7571e90560f85968ca
+          test "$(git -C frontend hash-object -t commit --stdin < "$GITHUB_WORKSPACE/scripts/studio-acceptance-frontend.commit")" = 8f1a121ff0f33e277c5e6d28b123e0391825446b
           test "$(sed -n '1s/^tree //p' "$GITHUB_WORKSPACE/scripts/studio-acceptance-frontend.commit")" = "$(git -C frontend write-tree)"
       - name: Install browser and frontend dependencies
         run: |
