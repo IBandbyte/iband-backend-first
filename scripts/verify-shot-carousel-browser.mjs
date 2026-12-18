@@ -85,7 +85,7 @@ export async function verifyShotCarouselInStudio({page,base,origin,projectId,tok
    const old=HTMLMediaElement.prototype.play;
    const start=AudioBufferSourceNode.prototype.start;
    const stop=AudioBufferSourceNode.prototype.stop;
-   window.shotPlaybackTrace={video:[],audio:[],stopped:0,timeline:[]};
+   window.shotPlaybackTrace={video:[],audio:[],stopped:0,timeline:[],visual:[]};
    HTMLMediaElement.prototype.play=function(){
     if(this.dataset.clipId)window.shotPlaybackTrace.video.push([this.dataset.versionId,this.currentTime]);
     return old.call(this);
@@ -99,10 +99,15 @@ export async function verifyShotCarouselInStudio({page,base,origin,projectId,tok
     return stop.apply(this,args);
    };
    new MutationObserver(records=>{
-    for(const {target} of records)if(target.dataset.shotContextActive==='true'){
+    for(const {target,attributeName} of records)if(attributeName==='data-shot-context-active'&&target.dataset.shotContextActive==='true'){
      window.shotPlaybackTrace.timeline.push(target.dataset.shotClip);
     }
-   }).observe(document.body,{subtree:true,attributes:true,attributeFilter:['data-shot-context-active']});
+    const playing=document.querySelector('[data-timeline-shot][data-playing="true"]');
+    if(playing&&window.shotPlaybackTrace.visual.at(-1)?.[0]!==playing.dataset.timelineShot){
+     const selected=document.querySelector('[data-timeline-shot][aria-pressed="true"]');
+     window.shotPlaybackTrace.visual.push([playing.dataset.timelineShot,selected?.dataset.timelineShot]);
+    }
+   }).observe(document.body,{subtree:true,attributes:true,attributeFilter:['data-shot-context-active','data-playing']});
   });
   const review=page.getByRole('region',{name:'Scene and shot review'});
   const carousel=review.getByRole('region',{name:'Shot versions'});
@@ -122,8 +127,11 @@ export async function verifyShotCarouselInStudio({page,base,origin,projectId,tok
   const storyOrder=await page.locator('[data-shot-clip]').evaluateAll(rows=>rows
    .map(row=>row.dataset.shotClip).filter(id=>id!=='bed'));
   assert.deepEqual(storyOrder,['oak','reaction','steps']);
-  await choose(short);
+  const visual=page.getByRole('region',{name:'Visual shot timeline',exact:true});
+  assert.deepEqual(await visual.locator('[data-timeline-shot]').evaluateAll(rows=>rows.map(row=>row.dataset.timelineShot)),storyOrder);
+  await visual.getByRole('button',{name:'Reaction original, 2 s to 4 s',exact:true}).click();
   await viewing(short).waitFor();
+  assert.equal(await carousel.evaluate(section=>section===document.activeElement),true);
   await carousel.getByText('Approved · '+short,{exact:true}).waitFor();
   await direction.selectOption('hold-reaction');
   await carousel.getByRole('button',{name:'Next version'}).click();
@@ -141,8 +149,10 @@ export async function verifyShotCarouselInStudio({page,base,origin,projectId,tok
   for(const [idx,seconds] of [1.4,0,0.2].entries())assert.ok(Math.abs(trace.video[idx][1]-seconds)<.15);
   assert.deepEqual(trace.audio,[[.4,4,true]]);
   assert.deepEqual(trace.timeline,['oak','reaction','steps']);
+  assert.deepEqual(trace.visual,[['oak','reaction'],['reaction','reaction'],['steps','reaction']]);
   await carousel.getByRole('button',{name:'Stop context'}).waitFor({state:'hidden'});
   console.log('GREEN APPLICATION_SHOT_CONTEXT_PLAYS_FOREST_TRIMS_AND_CONTINUOUS_TIMELINE_AUDIO');
+  console.log('GREEN APPLICATION_VISUAL_TIMELINE_OPENS_VERSION_REVIEW_AND_TRACKS_PLAYBACK_SEPARATELY');
 
   const rail=carousel.getByRole('group',{name:'Browse shot versions'});
   await rail.focus();
