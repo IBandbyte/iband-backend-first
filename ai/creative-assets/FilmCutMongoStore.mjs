@@ -10,5 +10,12 @@ export function createFilmCutMongoStore(collection){
  if(!collection?.indexes||!collection?.findOne||!collection?.insertOne)throw fail('CUT_MONGO_REQUIRED');
  async function ready(){if(!(await collection.indexes()).some(exactIndex))throw fail('CUT_PHYSICAL_INDEX_REQUIRED');}
  async function read(r){await ready();const row=await collection.findOne(identity(r),{...options,projection:{_id:0},collation:{locale:'simple'}});return row??null;}
- return Object.freeze({read,async insertOrRead(record){await ready();try{await collection.insertOne({...record},{writeConcern:{w:'majority',j:true}});}catch(error){const existing=await read(record);if(existing)return existing;throw error;}const saved=await read(record);if(!saved)throw fail('CUT_DURABLE_RECEIPT_REQUIRED');return saved;}});
+ async function list({ownerId,projectId},after,limit){
+  await ready();
+  const query={ownerId,projectId,...(after===undefined?{}:{cutId:{$gt:after}})};
+  return collection.find(query,{...options,collation:{locale:'simple'},
+   projection:{_id:0,ownerId:1,projectId:1,cutId:1,cutDigest:1,displayName:1}})
+   .sort({cutId:1}).limit(limit).toArray();
+ }
+ return Object.freeze({read,list,async insertOrRead(record){await ready();try{await collection.insertOne({...record},{writeConcern:{w:'majority',j:true}});}catch(error){const existing=await read(record);if(existing)return existing;throw error;}const saved=await read(record);if(!saved)throw fail('CUT_DURABLE_RECEIPT_REQUIRED');return saved;}});
 }

@@ -221,6 +221,7 @@ export async function verifyShotCarouselInStudio({page,base,origin,projectId,tok
 
   await carousel.getByRole('button',{name:'Next version'}).click();
   await viewing(hold).waitFor();
+  await review.getByText('Advanced cut ID',{exact:true}).click();
   await review.getByLabel('New revision cut ID').fill('forest-hold-alternative');
   const [proposed]=await Promise.all([
    page.waitForResponse(r=>r.url()===base+path+'reviewScene'),
@@ -235,7 +236,7 @@ export async function verifyShotCarouselInStudio({page,base,origin,projectId,tok
   assert.equal((await request('saveShotRevision',{...reviewed,confirmation:proposal.confirmation},foreignToken)).status,403);
   assert.equal((await request('saveShotRevision',{...reviewed,confirmation:proposal.confirmation},'invalid-session')).status,401);
   await review.getByRole('button',{name:'Confirm and save alternative cut',exact:true}).click();
-  await review.getByText('Alternative cut forest-hold-alternative saved.',{exact:false}).waitFor();
+  await review.getByText('“Reaction hold” saved to Saved cuts.',{exact:false}).waitFor();
   const alternative=await ok('readCut',{cutId:'forest-hold-alternative'});
   const changed=alternative.clips.find(clip=>clip.clipId==='reaction');
   const prior=cut.clips.find(clip=>clip.clipId==='reaction');

@@ -1,3 +1,4 @@
+import {normalizeCutDisplayName} from './FilmCutAuthority.mjs';
 import {createHmac, randomBytes, timingSafeEqual} from 'node:crypto';
 
 const id = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
@@ -132,7 +133,7 @@ export function createSceneReview({cuts, versions, approvals, inspection, verify
     check(hash(input.sessionBinding), 'SHOT_REVISION_SESSION_REQUIRED');
     return createHmac('sha256',signingKey).update(JSON.stringify([
       input.actor,input.projectId,input.sessionBinding,state.cut.cutId,state.cut.cutDigest,state.shot.clipId,
-      input.alternativeCutId,replacement.digest,input.replacementInMs,state.approval.revision,expiry,input.pacingIntent,
+      input.alternativeCutId,normalizeCutDisplayName(input.displayName),replacement.digest,input.replacementInMs,state.approval.revision,expiry,input.pacingIntent,
     ])).digest();
   }
 
@@ -205,7 +206,7 @@ export function createSceneReview({cuts, versions, approvals, inspection, verify
           findings.push('The replacement frame size or rate differs from the original or adjoining shot. Preview the framing and motion across both edits.');
         }
         const expiry=Date.now()+300000;
-        proposal = {alternativeCutId:input.alternativeCutId,replacement:candidate,
+        proposal = {alternativeCutId:input.alternativeCutId,displayName:normalizeCutDisplayName(input.displayName),replacement:candidate,
           pacingAdvice:pacingAdvice(input.pacingIntent,candidate),
           confirmation:expiry+'.'+signature(input,state,version,expiry).toString('hex')};
       }
@@ -234,7 +235,7 @@ export function createSceneReview({cuts, versions, approvals, inspection, verify
     const clips=cut.clips.map(clip => clip.clipId===shot.clipId ? {...clip,versionId:version.versionId,
       inMs:input.replacementInMs,outMs:input.replacementInMs+shot.outMs-shot.inMs} : clip);
     // The existing immutable cut store also makes retries with the same ID idempotent.
-    return cuts.save({actor:input.actor,projectId:input.projectId,cutId:input.alternativeCutId,parentCutId:cut.cutId,clips});
+    return cuts.save({actor:input.actor,projectId:input.projectId,cutId:input.alternativeCutId,parentCutId:cut.cutId,displayName:input.displayName,clips});
   }
 
   return Object.freeze({catalog,playback,review,save});

@@ -105,6 +105,7 @@ export async function verifySceneRevision({root,base,media,owner,film,family,pos
     await review.getByText(/quiet interval/).waitFor();
     await review.getByLabel('Replacement version ID').fill(replacement);
     await review.getByLabel('Replacement source start (ms)').fill('160');
+    await review.getByText('Advanced cut ID',{exact:true}).click();
     await review.getByLabel('New revision cut ID').fill(revision.alternativeCutId);
     await review.getByRole('button',{name:'Create alternative cut'}).click();
     const confirm=review.getByRole('button',{name:'Confirm and save alternative cut'});
@@ -133,7 +134,7 @@ export async function verifySceneRevision({root,base,media,owner,film,family,pos
     ]);
     assert.equal(written.status(),200);
     const alternative=await written.json();
-    await review.getByText('Alternative cut scene-revision saved.',{exact:false}).waitFor();
+    await review.getByText(`“${alternative.displayName}” saved to Saved cuts.`,{exact:true}).waitFor();
     assert.deepEqual(await ok('saveShotRevision',written.request().postDataJSON()),alternative);
     assert.equal(alternative.parentCutId,cut.cutId);
     const protectedClips=clips=>clips.filter(clip=>clip.clipId!=='revision-shot');

@@ -1,3 +1,4 @@
+import {verifySavedCutsInStudio} from './verify-studio-saved-cuts-browser.mjs';
 import {verifyShotCarouselInStudio} from './verify-shot-carousel-browser.mjs';
 import {assertBudgetAuthoritiesDenied,budgetRequest,seedHistoricalBudget,verifyReopenedBudget} from './verify-studio-production-budget-clerk-witness.mjs';
 import {verifyCountedApplication} from './verify-studio-counted-application.mjs';
@@ -990,6 +991,21 @@ export function ClerkProvider({children,publishableKey}){
    await verifyShotCarouselInStudio({page:freshPage,base,origin,projectId:filmA,token:freshToken,
     foreignToken:foreignBrowserToken,db,calls:()=>provider.providerRequests.length,captures});
   }
+ }
+
+ if(assets&&process.env.STUDIO_SAVED_CUTS_PHYSICAL==='true'){
+  const capture=process.env.STUDIO_SAVED_CUTS_CAPTURE;
+  assert.ok(!capture||capture.startsWith('/'));
+  if(!await freshPage.getByLabel('Selected film identity').count()){
+   await freshPage.getByRole('button',{name:'Sign out test session'}).click();
+   await freshLocked.waitFor();
+   await freshPage.getByRole('button',{name:'Authenticate fresh test session'}).click();
+   await freshPage.getByRole('button',{name:'Release test credential'}).click();
+   await freshPage.getByLabel('Selected film identity').waitFor();
+  }
+  const projectId=await verifyStudioCreateFilm({page:freshPage,base,db,ownerId:principalId});
+  await verifySavedCutsInStudio({page:freshPage,base,origin,projectId,otherProjectId:filmB,token:freshToken,
+   foreignToken:foreignBrowserToken,db,calls:()=>provider.providerRequests.length,capture});
  }
 
 

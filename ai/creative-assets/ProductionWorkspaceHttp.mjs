@@ -8,6 +8,12 @@ export function createProductionWorkspaceHttp({authenticate,authorize,cuts,selec
   analyzeRegeneration: input=>regeneration.analyze(input),
   checkRegenerationSource: input=>regeneration.checkSource(input),
  }:{};
+ reviewOperations.listCuts=async input=>{
+  if(Object.keys(input).some(key=>!['actor','projectId','after'].includes(key)))throw Error('CUT_LIST_INPUT_INVALID');
+  const page=await cuts.list(input);
+  const {cutId,cutDigest}=await approvals.read(input);
+  return {...page,approval:cutId?{cutId,cutDigest}:null};
+ };
  if(preparation)reviewOperations.reviewGenerationPreparation=input=>preparation.prepare(input);
  if(failureReview)reviewOperations.reviewGenerationFailure=input=>failureReview.review(input);
  function credentialBound(input,req){
