@@ -55,7 +55,7 @@ export function createProductionComposition({stores,root,authorize,authenticate,
  const inspection=createPhysicalMediaInspection(deps),plans=createApprovedRenderPlan({...deps,inspection});
  const sceneReview=createSceneReview({cuts,versions,approvals,inspection,verifySource});
  const renderer=createLocalFilmRenderer({...deps,plans});
- const jobs=createRenderJobAuthority({store:stores.jobs,renderer,approvals,authorize,media,admissionRequired:strict,durabilityRequired:true});
+ const jobs=createRenderJobAuthority({store:stores.jobs,renderer,approvals,cuts,authorize,media,admissionRequired:strict,durabilityRequired:true});
  const recovery=createRenderRecoveryAuthority({store:stores.jobs,media,approvals,authorize,durabilityRequired:true});
  const reconciler=stores.jobs.listExpired&&stores.jobs.expireLeaseDatabase?createRenderReconciler({store:stores.jobs}):undefined;
  const previewAsset=async({actor,projectId,familyId,versionId})=>{const version=await versions.read({actor,projectId,familyId,versionId});const asset=await assets.read({actor,projectId,assetId:version.assetId});if(asset.digest!==version.assetDigest||asset.bytes>8388608)throw Error("PREVIEW_DENIED");const bytes=await media.read({actor,projectId,receipt:asset});if(bytes.length!==asset.bytes||await authorize(actor,projectId)!==true)throw Error("PREVIEW_DENIED");return bytes;};

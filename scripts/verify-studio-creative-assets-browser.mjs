@@ -333,11 +333,18 @@ export async function verifyCreativeAssetsInBrowser({
    const selector=recovered.getByLabel('Local export profile',{exact:true});
    await selector.selectOption('source-detail');
    await action(recovered,'Check output size');
-   await recovered.getByText('Output · 320 × 180 · Source detail requires one picture clip.',{exact:true}).waitFor();
+   await recovered.getByText('Output · 160 × 120',{exact:true}).waitFor();
    await action(recovered,'Check rendering status');
    await recovered.getByText('Completed: Check rendering status — not-started',{exact:true}).waitFor();
+   await action(recovered,'Render approved cut');
+   await action(recovered,'Private preview');
+   const source=await access(privatePath+'&profile=source-detail',await ownerCredential());
+   assert.equal(source.status,200);
+   const jobs=await db.collection(CREATIVE_ASSET_COLLECTIONS.jobs).find({projectId,cutId:'cut-a'}).toArray();
+   assert.ok(jobs.some(job=>job.profile==='source-detail'&&job.profileRevision===2&&job.state==='complete'));
+   assert.ok(jobs.some(job=>job.profile===undefined&&job.state==='complete'));
    await selector.selectOption('compact');
-   console.log('GREEN APPLICATION_CREATIVE_SOURCE_DETAIL_MULTICLIP_COMPACT_FALLBACK_IS_DISCLOSED');
+   console.log('GREEN APPLICATION_CREATIVE_SOURCE_DETAIL_COMPATIBLE_TIMELINE_RENDERS_AT_NATIVE_SIZE');
   }
   await action(recovered,'Private preview');
   await action(recovered,'Withdraw approval');

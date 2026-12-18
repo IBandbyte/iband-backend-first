@@ -1,4 +1,4 @@
-import {chooseRenderOutput,renderProfile} from './RenderProfiles.mjs';
+import {chooseRenderOutput,describeRenderTimeline,renderProfile} from './RenderProfiles.mjs';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
@@ -64,5 +64,27 @@ export function createPhysicalMediaInspection({assets,readVerifiedBytes, maxByte
  return Object.freeze({inspect:input=>inspectVerified(input),review:input=>inspectVerified(input,input)});
 }
 export function createApprovedRenderPlan({approvals,versions,inspection}){
- return Object.freeze({async prepare(input){const profile=renderProfile(input.profile);const cut=await approvals.assertApproved(input);check(cut.clips.length<=32,'RENDER_CLIP_LIMIT');const clips=[];for(const c of cut.clips){const v=await versions.read({ownerId:input.actor,projectId:input.projectId,familyId:c.familyId,versionId:c.versionId});check(v&&v.familyId===c.familyId&&v.versionId===c.versionId&&v.digest===c.versionDigest&&v.kind===c.track,'RENDER_VERSION_INVALID');const media=await inspection.inspect({actor:input.actor,projectId:input.projectId,version:v});check(c.outMs<=media.durationMs,'RENDER_TRIM_EXCEEDS_MEDIA');clips.push({...c,media});}await approvals.assertApproved(input);return {ownerId:input.actor,projectId:input.projectId,cutId:cut.cutId,cutDigest:cut.cutDigest,approvalRevision:input.expectedRevision,profile,output:chooseRenderOutput(profile,clips),clips};}});
+ async function prepare(input){
+  const profile=renderProfile(input.profile);
+  const cut=await approvals.assertApproved(input);
+  check(cut.clips.length<=32,'RENDER_CLIP_LIMIT');
+  const identity={ownerId:input.actor,projectId:input.projectId,cutId:cut.cutId,
+   cutDigest:cut.cutDigest,approvalRevision:input.expectedRevision,profile};
+  const placement=describeRenderTimeline(cut.clips);
+  if(placement.error)return {...identity,clips:cut.clips,timeline:placement,output:chooseRenderOutput(profile,placement)};
+  const clips=[];
+  for(const clip of cut.clips){
+   const {familyId,versionId}=clip;
+   const version=await versions.read({ownerId:input.actor,projectId:input.projectId,familyId,versionId});
+   check(version&&version.familyId===familyId&&version.versionId===versionId&&
+    version.digest===clip.versionDigest&&version.kind===clip.track,'RENDER_VERSION_INVALID');
+   const media=await inspection.inspect({actor:input.actor,projectId:input.projectId,version});
+   check(clip.outMs<=media.durationMs,'RENDER_TRIM_EXCEEDS_MEDIA');
+   clips.push({...clip,media});
+  }
+  await approvals.assertApproved(input);
+  const timeline={...placement,picture:placement.picture.map(({index})=>({clip:clips[index],index}))};
+  return {...identity,clips,timeline,output:chooseRenderOutput(profile,timeline)};
+ }
+ return Object.freeze({prepare});
 }
