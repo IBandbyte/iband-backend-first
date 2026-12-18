@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {createPrivateFilmHttp} from './PrivateFilmHttp.mjs';
 const valid=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
-export function createProductionWorkspaceHttp({authenticate,authorize,cuts,selections,approvals,jobs,recovery,assets,versions,previewAsset,ingest,drafts,regeneration,preparation,failureReview,quoteReview,budget,sceneReview,strict=false}){
+export function createProductionWorkspaceHttp({authenticate,authorize,cuts,selections,approvals,jobs,recovery,assets,versions,previewAsset,ingest,drafts,describeRender,regeneration,preparation,failureReview,quoteReview,budget,sceneReview,strict=false}){
  const delivery=createPrivateFilmHttp({authenticate,recovery,authorize,strict});
  const operations={...(drafts?{saveDraft:i=>drafts.save(i),readDraft:i=>drafts.read(i)}:{}),registerAsset:i=>assets.register(i),readAsset:i=>assets.read(i),appendVersion:i=>versions.append(i),readVersion:i=>versions.read(i),saveCut:i=>cuts.save(i),readCut:i=>cuts.read(i),selectVersion:i=>selections.select(i),readSelection:i=>selections.read(i),readApproval:i=>approvals.read(i),renderStatus:i=>jobs.status(i),approveCut:i=>approvals.approve(i),withdrawApproval:i=>approvals.withdraw(i),render:i=>jobs.execute(i),recover:i=>recovery.recover(i)};
  const reviewOperations=regeneration?{
@@ -14,6 +14,7 @@ export function createProductionWorkspaceHttp({authenticate,authorize,cuts,selec
   const {cutId,cutDigest}=await approvals.read(input);
   return {...page,approval:cutId?{cutId,cutDigest}:null};
  };
+ if(describeRender)reviewOperations.describeRender=describeRender;
  if(preparation)reviewOperations.reviewGenerationPreparation=input=>preparation.prepare(input);
  if(failureReview)reviewOperations.reviewGenerationFailure=input=>failureReview.review(input);
  function credentialBound(input,req){
@@ -66,7 +67,7 @@ export function createProductionWorkspaceHttp({authenticate,authorize,cuts,selec
  const result=await operations[m[2]]({...body,actor,projectId:m[1]},req);
  if(Object.hasOwn(reviewOperations,m[2])&&(await authenticate(req)!==actor||await authorize(actor,m[1])!==true))return send(403,{error:'ACCESS_DENIED'});
  // Never expose internal worker claim tokens or storage receipts.
- if(['render','recover','renderStatus'].includes(m[2]))return send(200,{jobId:result.jobId,state:result.state,cutId:result.cutId,cutDigest:result.cutDigest,approvalRevision:result.approvalRevision});
+ if(['render','recover','renderStatus'].includes(m[2]))return send(200,{jobId:result.jobId,state:result.state,cutId:result.cutId,cutDigest:result.cutDigest,approvalRevision:result.approvalRevision,...(result.profile?{profile:result.profile}:{})});
  return send(200,result??null);
  }catch{return send(409,{error:'OPERATION_DENIED'});}
  };

@@ -329,6 +329,16 @@ export async function verifyCreativeAssetsInBrowser({
   await action(recovered,'Check rendering status');
   await recovered.getByText('Completed: Check rendering status — complete',{exact:true}).waitFor();
   console.log('GREEN APPLICATION_CREATIVE_RENDER_STATUS_RESTORES_EXACT_APPROVAL_REVISION');
+  if(regeneration){
+   const selector=recovered.getByLabel('Local export profile',{exact:true});
+   await selector.selectOption('source-detail');
+   await action(recovered,'Check output size');
+   await recovered.getByText('Output · 320 × 180 · Source detail requires one picture clip.',{exact:true}).waitFor();
+   await action(recovered,'Check rendering status');
+   await recovered.getByText('Completed: Check rendering status — not-started',{exact:true}).waitFor();
+   await selector.selectOption('compact');
+   console.log('GREEN APPLICATION_CREATIVE_SOURCE_DETAIL_MULTICLIP_COMPACT_FALLBACK_IS_DISCLOSED');
+  }
   await action(recovered,'Private preview');
   await action(recovered,'Withdraw approval');
   assert.equal((await access(privatePath,await ownerCredential())).status,404);

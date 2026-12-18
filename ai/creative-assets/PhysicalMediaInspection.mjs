@@ -1,3 +1,4 @@
+import {chooseRenderOutput,renderProfile} from './RenderProfiles.mjs';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
@@ -28,7 +29,13 @@ export function createPhysicalMediaInspection({assets,readVerifiedBytes, maxByte
  const durationMs=Math.floor(Number(s.duration)*1000);
  check(Number.isSafeInteger(durationMs)&&durationMs>0&&durationMs<=86400000&&Number(s.start_time??0)===0,'PROBE_DURATION_INVALID');
  const identity={ownerId:actor,projectId,familyId:version.familyId,versionId:version.versionId,digest:version.digest,kind:version.kind,durationMs,streamIndex:s.index};
- if(!review)return Object.freeze(identity);
+ if(!review){
+  if(version.kind==='video'&&[s.width,s.height].every(n=>Number.isSafeInteger(n)&&n>0)){
+   identity.geometry={width:s.width,height:s.height,squarePixels:s.sample_aspect_ratio==='1:1',
+    transformed:Boolean(s.tags?.rotate||s.side_data_list?.some(item=>item.side_data_type==='Display Matrix'))};
+  }
+  return Object.freeze(identity);
+ }
  const visual=version.kind==='video';
  const profile=visual
   ? {width:s.width,height:s.height,frameRate:s.avg_frame_rate}
@@ -57,5 +64,5 @@ export function createPhysicalMediaInspection({assets,readVerifiedBytes, maxByte
  return Object.freeze({inspect:input=>inspectVerified(input),review:input=>inspectVerified(input,input)});
 }
 export function createApprovedRenderPlan({approvals,versions,inspection}){
- return Object.freeze({async prepare(input){const cut=await approvals.assertApproved(input);const clips=[];for(const c of cut.clips){const v=await versions.read({ownerId:input.actor,projectId:input.projectId,familyId:c.familyId,versionId:c.versionId});check(v&&v.familyId===c.familyId&&v.versionId===c.versionId&&v.digest===c.versionDigest&&v.kind===c.track,'RENDER_VERSION_INVALID');const media=await inspection.inspect({actor:input.actor,projectId:input.projectId,version:v});check(c.outMs<=media.durationMs,'RENDER_TRIM_EXCEEDS_MEDIA');clips.push({...c,media});}await approvals.assertApproved(input);return {ownerId:input.actor,projectId:input.projectId,cutId:cut.cutId,cutDigest:cut.cutDigest,approvalRevision:input.expectedRevision,clips};}});
+ return Object.freeze({async prepare(input){const profile=renderProfile(input.profile);const cut=await approvals.assertApproved(input);check(cut.clips.length<=32,'RENDER_CLIP_LIMIT');const clips=[];for(const c of cut.clips){const v=await versions.read({ownerId:input.actor,projectId:input.projectId,familyId:c.familyId,versionId:c.versionId});check(v&&v.familyId===c.familyId&&v.versionId===c.versionId&&v.digest===c.versionDigest&&v.kind===c.track,'RENDER_VERSION_INVALID');const media=await inspection.inspect({actor:input.actor,projectId:input.projectId,version:v});check(c.outMs<=media.durationMs,'RENDER_TRIM_EXCEEDS_MEDIA');clips.push({...c,media});}await approvals.assertApproved(input);return {ownerId:input.actor,projectId:input.projectId,cutId:cut.cutId,cutDigest:cut.cutDigest,approvalRevision:input.expectedRevision,profile,output:chooseRenderOutput(profile,clips),clips};}});
 }

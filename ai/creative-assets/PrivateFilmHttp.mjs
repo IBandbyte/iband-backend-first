@@ -1,3 +1,4 @@
+import {renderProfile} from './RenderProfiles.mjs';
 import {privateFilmRange} from './PrivateFilmRange.mjs';
 
 // Mount behind TLS; authenticate must validate the actual request credential.
@@ -24,7 +25,14 @@ export function createPrivateFilmHttp({authenticate,recovery,authorize,deliveryT
    if(!m||!digest||!/^[a-f0-9]{64}$/.test(digest)||!Number.isSafeInteger(revision)||revision<1){res.statusCode=400;res.end();return;}
    if(authorize && await authorize(actor,m[2])!==true){res.statusCode=404;res.end();return;}
    if(res.destroyed)return;
-   const identity={actor,projectId:m[2],cutId:m[3],cutDigest:digest,expectedRevision:revision};
+   const profiles=u.searchParams.getAll('profile');
+   let profile;
+   try{
+    if(profiles.length>1)throw Error('RENDER_PROFILE_INVALID');
+    profile=renderProfile(profiles[0]);
+   }catch{res.statusCode=400;res.end();return;}
+   const identity={actor,projectId:m[2],cutId:m[3],cutDigest:digest,expectedRevision:revision,
+    ...(profiles.length?{profile}:{})};
    const current=async()=>await authenticate(req)===actor && (!authorize || await authorize(actor,m[2])===true) && (exportCurrent ? await exportCurrent(identity)===true : !strict);
    const range=req.headers.range;
    const result=typeof recovery.openExport==='function' ? (snapshot=await recovery.openExport(identity,{signal:opening.signal,range}),null) : await recovery.export(identity);

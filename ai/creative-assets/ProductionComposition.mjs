@@ -59,6 +59,11 @@ export function createProductionComposition({stores,root,authorize,authenticate,
  const recovery=createRenderRecoveryAuthority({store:stores.jobs,media,approvals,authorize,durabilityRequired:true});
  const reconciler=stores.jobs.listExpired&&stores.jobs.expireLeaseDatabase?createRenderReconciler({store:stores.jobs}):undefined;
  const previewAsset=async({actor,projectId,familyId,versionId})=>{const version=await versions.read({actor,projectId,familyId,versionId});const asset=await assets.read({actor,projectId,assetId:version.assetId});if(asset.digest!==version.assetDigest||asset.bytes>8388608)throw Error("PREVIEW_DENIED");const bytes=await media.read({actor,projectId,receipt:asset});if(bytes.length!==asset.bytes||await authorize(actor,projectId)!==true)throw Error("PREVIEW_DENIED");return bytes;};
- const http=createProductionWorkspaceHttp({previewAsset,authenticate,authorize,cuts,selections,approvals,jobs,recovery,assets,versions,drafts,regeneration,preparation,failureReview,quoteReview,budget,sceneReview,strict,ingest:createMediaIngestion({media})});
+ const describeRender=async input=>{
+  const plan=await plans.prepare(input);
+  const {cutId,cutDigest,approvalRevision,profile,output}=plan;
+  return {cutId,cutDigest,approvalRevision,profile,output};
+ };
+ const http=createProductionWorkspaceHttp({describeRender,previewAsset,authenticate,authorize,cuts,selections,approvals,jobs,recovery,assets,versions,drafts,regeneration,preparation,failureReview,quoteReview,budget,sceneReview,strict,ingest:createMediaIngestion({media})});
  return Object.freeze({media,auditStorage:createMediaStorageAudit({root,authorize,referenceLookup}),assets,versions,selections,cuts,approvals,jobs,recovery,drafts,reconciler,createScheduler:reconciler?options=>createReconciliationScheduler({...options,reconciler}):undefined,http});
 }
