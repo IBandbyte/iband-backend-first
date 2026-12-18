@@ -297,6 +297,7 @@ export async function verifyCreativeAssetsInBrowser({
  await root.getByLabel('New or existing cut ID').fill('cut-a');
  await action(root,'Save cut');
  assert.equal(await db.collection(CREATIVE_ASSET_COLLECTIONS.approvals).countDocuments({projectId}),0);
+ await root.getByLabel('Cut open for approval',{exact:true}).filter({hasText:'Cut a'}).waitFor();
  await action(root,'Approve saved cut');
  let first=await db.collection(CREATIVE_ASSET_COLLECTIONS.approvals).findOne({projectId});
  assert.equal(first.revision,1);
@@ -324,6 +325,10 @@ export async function verifyCreativeAssetsInBrowser({
   await recovered.getByLabel('New or existing cut ID').fill('cut-a');
   await action(recovered,'Load cut');
   await action(recovered,'Refresh approval');
+  assert.equal(await recovered.getByLabel('Rendering approval revision',{exact:true}).inputValue(),String(first.revision));
+  await action(recovered,'Check rendering status');
+  await recovered.getByText('Completed: Check rendering status — complete',{exact:true}).waitFor();
+  console.log('GREEN APPLICATION_CREATIVE_RENDER_STATUS_RESTORES_EXACT_APPROVAL_REVISION');
   await action(recovered,'Private preview');
   await action(recovered,'Withdraw approval');
   assert.equal((await access(privatePath,await ownerCredential())).status,404);
