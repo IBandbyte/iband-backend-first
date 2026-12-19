@@ -1,3 +1,4 @@
+import {attachedSound,peakAudioOverlap} from './TimelineSourceAudio.mjs';
 import {renderProfile,renderJobKey} from './RenderProfiles.mjs';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -13,13 +14,15 @@ export function createLocalFilmRenderer({plans,approvals,versions,assets,readVer
  const plan=await plans.prepare(input);const cut=await approvals.assertApproved(input);
  const {width,height,reason}=plan.output;
  check(!plan.timeline.error,plan.timeline.error);
- const preserveSource=plan.profile==='source-detail'&&!reason;
+ check(plan.output.renderable!==false,'RENDER_PROFILE_UNAVAILABLE');
+ const fitted=plan.output.fit==='contain';
+ const preserveSource=['source-detail','portrait-detail'].includes(plan.profile)&&!reason;
  const {picture,durationMs:end}=plan.timeline;
- const normalizeBeforeTrim=preserveSource&&picture.length>1;
+ const normalizeBeforeTrim=fitted||(preserveSource&&picture.length>1);
  check(plan.profile===renderProfile(input.profile)&&plan.ownerId===input.actor&&plan.projectId===input.projectId&&plan.cutId===cut.cutId&&plan.cutDigest===cut.cutDigest&&plan.approvalRevision===input.expectedRevision,'RENDER_SCOPE_INVALID');
  check(plan.clips.length===cut.clips.length&&plan.clips.length<=32,'RENDER_CLIP_LIMIT');
  const dir=await mkdtemp(join(tmpdir(),'mm-render-'));
- try{const args=['-nostdin','-v','error','-threads','1','-filter_complex_threads','1'];const filters=[],audio=[];let bytesTotal=0;
+ try{const args=['-nostdin','-v','error','-threads','1','-filter_complex_threads','1'];const filters=[],audio=[],mixedParts=[];let bytesTotal=0,hasAttachedSound=false;
  for(const [i,c] of plan.clips.entries()){
  signal?.throwIfAborted();
  const {media,...clip}=c;check(JSON.stringify(clip)===JSON.stringify(cut.clips[i]),'RENDER_CUT_MISMATCH');
@@ -34,19 +37,48 @@ export function createLocalFilmRenderer({plans,approvals,versions,assets,readVer
   const time=normalizeBeforeTrim
    ?`fps=25,trim=start_frame=${c.inMs/40}:end_frame=${c.outMs/40},setpts=PTS-STARTPTS`
    :`trim=start=${c.inMs/1000}:end=${c.outMs/1000},setpts=PTS-STARTPTS,fps=25`;
-  const transform=preserveSource?'':`,scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2`;
+  const scale=`scale=${width}:${height}:force_original_aspect_ratio=decrease`;
+  const alignment=fitted?':force_divisible_by=2':'';
+  const transform=preserveSource?'':`,${scale}${alignment},pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2`;
   filters.push(`[${i}:${media.streamIndex}]${time}${transform},setsar=1,format=yuv420p[v${i}]`);
  }
- else{filters.push(`[${i}:${media.streamIndex}]atrim=start=${c.inMs/1000}:end=${c.outMs/1000},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,adelay=${c.startMs}:all=1[a${i}]`);audio.push(`[a${i}]`);}
+ const attached=attachedSound(c,media);
+ const part=c.track==='audio'?c:attached;
+ if(part){
+  const streamIndex=attached?media.embeddedAudio.streamIndex:media.streamIndex;
+  const level=part.gainPercent===undefined?'':`,volume=${part.gainPercent/100}`;
+  filters.push(`[${i}:${streamIndex}]atrim=start=${part.inMs/1000}:end=${part.outMs/1000},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo${level},adelay=${part.startMs}:all=1[a${i}]`);
+  audio.push(`[a${i}]`);
+  mixedParts.push(part);
+  hasAttachedSound ||= Boolean(attached);
+ }
  }
  filters.push(picture.map(({index})=>`[v${index}]`).join('')+`concat=n=${picture.length}:v=1:a=0[outv]`);
- if(audio.length)filters.push(audio.join('')+`amix=inputs=${audio.length}:duration=longest:normalize=1,apad,atrim=duration=${end/1000}[outa]`);
- const output=join(dir,'output.mp4');args.push('-filter_complex',filters.join(';'),'-map','[outv]');if(audio.length)args.push('-map','[outa]','-c:a','aac');args.push('-c:v','libx264');if(preserveSource)args.push('-crf','18');
+ if(audio.length){
+  const mix=hasAttachedSound?`normalize=0,volume=${1/peakAudioOverlap(mixedParts)}`:'normalize=1';
+  filters.push(audio.join('')+`amix=inputs=${audio.length}:duration=longest:${mix},apad,atrim=duration=${end/1000}[outa]`);
+ }
+ const output=join(dir,'output.mp4');args.push('-filter_complex',filters.join(';'),'-map','[outv]');if(audio.length)args.push('-map','[outa]','-c:a','aac');args.push('-c:v','libx264');if(preserveSource||fitted)args.push('-crf','18');
  // Concat emits a microsecond time base; give the muxer a full last frame on the 25 fps grid.
  if(normalizeBeforeTrim)args.push('-r','25','-fps_mode','cfr');
  args.push('-threads','1','-pix_fmt','yuv420p','-t',String(end/1000),'-fs','67108864','-f','mp4',output);
  await approvals.assertApproved(input);await run('/usr/bin/ffmpeg',args,{signal,timeout:60000,maxBuffer:1024*1024});
- const {stdout}=await run('/usr/bin/ffprobe',['-v','error','-show_streams','-show_format','-of','json',output],{signal,timeout:10000,maxBuffer:1024*1024});const info=JSON.parse(stdout);check(Math.abs(Number(info.format.duration)*1000-end)<=40&&info.streams.some(s=>s.codec_type==='video'&&s.width===width&&s.height===height&&s.sample_aspect_ratio==='1:1'&&(!normalizeBeforeTrim||(Number(s.nb_frames)===end/40&&Number(s.duration)*1000===end)))&&(!audio.length||info.streams.some(s=>s.codec_type==='audio')),'RENDER_OUTPUT_INVALID');check((await stat(output)).size<67108864,'RENDER_OUTPUT_LIMIT');const bytes=await readFile(output);await approvals.assertApproved(input);signal?.throwIfAborted();return {...renderJobKey(input,cut),sha256:hash(bytes),durationMs:end,bytes};
+ const {stdout}=await run('/usr/bin/ffprobe',['-v','error','-show_streams','-show_format','-of','json',output],
+  {signal,timeout:10000,maxBuffer:1024*1024});
+ const info=JSON.parse(stdout);
+ const video=info.streams.find(stream=>stream.codec_type==='video');
+ check(Math.abs(Number(info.format.duration)*1000-end)<=40&&video?.width===width&&video.height===height&&
+  video.sample_aspect_ratio==='1:1'&&(!normalizeBeforeTrim||(Number(video.nb_frames)===end/40&&Number(video.duration)*1000===end))&&
+  (!audio.length||info.streams.some(stream=>stream.codec_type==='audio')),'RENDER_OUTPUT_INVALID');
+ if(plan.profile==='portrait-detail'||fitted){
+  check(!video.tags?.rotate&&!video.side_data_list?.some(item=>item.side_data_type==='Display Matrix'),
+   'RENDER_DISPLAY_TRANSFORM_REMAINS');
+ }
+ check((await stat(output)).size<67108864,'RENDER_OUTPUT_LIMIT');
+ const bytes=await readFile(output);
+ await approvals.assertApproved(input);
+ signal?.throwIfAborted();
+ return {...renderJobKey(input,cut),sha256:hash(bytes),durationMs:end,bytes};
  }finally{await rm(dir,{recursive:true,force:true});}
  }});
 }

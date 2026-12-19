@@ -8,10 +8,10 @@ const workflow=await readFile(new URL('../.github/workflows/verify-studio-genuin
 assert.match(workflow,/environment: studio-clerk-development/);
 assert.match(workflow,/branches: \[verify\/christmas-studio-backend-authority\]/);
 assert.match(workflow,/git -C frontend apply --index --binary/);
-assert.match(workflow,/5896563f9e9324dbad2f5d7571e90560f85968ca/);
-assert.match(workflow,/8f1a121ff0f33e277c5e6d28b123e0391825446b/);
+assert.match(workflow,/9d8e4ca6ca30d6c8d38a034113e7fdc76c5ca9af/);
+assert.match(workflow,/44ec2a69d85c133661db50c6516e0bde39893c21/);
 assert.match(workflow,/STUDIO_AI_PROVIDER_TEST: 'false'/);
-assert.match(workflow,/STUDIO_PRODUCTION_BUDGET_CLERK: 'true'/);
+assert.match(workflow,/STUDIO_FIRST_FILM_CLERK: 'true'/);
 assert.match(workflow,/STUDIO_CREATIVE_ASSETS_PHYSICAL: 'true'/);
 assert.match(workflow,/mongodb:\/\/127\.0\.0\.1:27017\/studio_genuine_application\?replicaSet=rs0/);
 assert.doesNotMatch(workflow,/api\.openai\.com|IBAND_AI_API_KEY|studio-ai-development/);

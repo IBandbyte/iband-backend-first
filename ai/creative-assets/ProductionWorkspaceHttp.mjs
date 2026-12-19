@@ -26,6 +26,8 @@ export function createProductionWorkspaceHttp({authenticate,authorize,cuts,selec
  if(sceneReview){
   reviewOperations.listShotVersions=input=>sceneReview.catalog(input);
   reviewOperations.planShotPlayback=input=>sceneReview.playback(input);
+  reviewOperations.planCutPlayback=input=>sceneReview.playCut(input);
+  reviewOperations.planDraftPlayback=input=>sceneReview.playDraft(input);
   reviewOperations.reviewScene=(input,req)=>sceneReview.review(credentialBound(input,req));
   reviewOperations.saveShotRevision=(input,req)=>sceneReview.save(credentialBound(input,req),async()=>await authenticate(req)===input.actor);
  }

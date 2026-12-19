@@ -24,5 +24,48 @@ export function createFilmCutAuthority({versions,store,authorize}){
   });
   return {projectId,cuts,next:rows.length>pageSize?cuts.at(-1).cutId:null};
  }
- return Object.freeze({read,list,async save(input){const key=await scope(input);const displayName=normalizeCutDisplayName(input.displayName);const {parentCutId=null,clips}=input;check(parentCutId===null||(id(parentCutId)&&parentCutId!==key.cutId),'CUT_PARENT_INVALID');if(parentCutId!==null)await read({...input,cutId:parentCutId});check(Array.isArray(clips)&&clips.length>0&&clips.length<=1000,'CUT_CLIPS_INVALID');const normalized=[];const ids=new Set();for(const c of clips){check(c&&[c.clipId,c.familyId,c.versionId].every(id)&&!ids.has(c.clipId)&&['video','audio'].includes(c.track)&&ms(c.startMs)&&ms(c.inMs)&&ms(c.outMs)&&c.outMs>c.inMs&&ms(c.startMs+c.outMs-c.inMs),'CUT_CLIP_INVALID');ids.add(c.clipId);const v=await versions.read({ownerId:key.ownerId,projectId:key.projectId,familyId:c.familyId,versionId:c.versionId});check(v&&v.ownerId===key.ownerId&&v.projectId===key.projectId&&v.familyId===c.familyId&&v.versionId===c.versionId&&v.kind===c.track&&/^[a-f0-9]{64}$/.test(v.digest),'CUT_VERSION_INVALID');normalized.push({clipId:c.clipId,familyId:c.familyId,versionId:c.versionId,versionDigest:v.digest,track:c.track,startMs:c.startMs,inMs:c.inMs,outMs:c.outMs});}const video=normalized.filter(c=>c.track==='video').sort((a,b)=>a.startMs-b.startMs);check(video.length>0&&video.every((c,i)=>i===0||c.startMs>=video[i-1].startMs+video[i-1].outMs-video[i-1].inMs),'CUT_VIDEO_OVERLAP');const body={...key,parentCutId,clips:normalized,...(displayName===null?{}:{displayName})};const record={...body,cutDigest:digest(body)};const saved=await store.insertOrRead(structuredClone(record));check(saved&&JSON.stringify(saved)===JSON.stringify(record),'CUT_CONFLICT');return structuredClone(record);}});
+
+ async function normalizeClips({actor,projectId,clips},limit){
+  check(Array.isArray(clips)&&clips.length>0&&clips.length<=limit,'CUT_CLIPS_INVALID');
+  const normalized=[],ids=new Set();
+  for(const clip of clips){
+   check(clip&&[clip.clipId,clip.familyId,clip.versionId].every(id)&&!ids.has(clip.clipId)&&
+    ['video','audio'].includes(clip.track)&&ms(clip.startMs)&&ms(clip.inMs)&&ms(clip.outMs)&&
+    clip.outMs>clip.inMs&&ms(clip.startMs+clip.outMs-clip.inMs),'CUT_CLIP_INVALID');
+   const {clipId,familyId,versionId,track,startMs,inMs,outMs,sourceAudio,gainPercent}=clip;
+   check(sourceAudio===undefined||(track==='video'&&typeof sourceAudio==='boolean'),'CUT_CLIP_AUDIO_INVALID');
+   check(gainPercent===undefined||(track==='audio'&&Number.isInteger(gainPercent)&&gainPercent>=0&&gainPercent<=100),
+    'CUT_CLIP_GAIN_INVALID');
+   ids.add(clipId);
+   const version=await versions.read({ownerId:actor,projectId,familyId,versionId});
+   check(version&&version.ownerId===actor&&version.projectId===projectId&&version.familyId===familyId&&
+    version.versionId===versionId&&version.kind===track&&/^[a-f0-9]{64}$/.test(version.digest),'CUT_VERSION_INVALID');
+   normalized.push({clipId,familyId,versionId,versionDigest:version.digest,track,startMs,inMs,outMs,
+    ...(sourceAudio===true?{sourceAudio:true}:{}),
+    ...(gainPercent!==undefined&&gainPercent!==100?{gainPercent}:{})});
+  }
+  const picture=normalized.filter(c=>c.track==='video').sort((a,b)=>a.startMs-b.startMs);
+  check(picture.length>0&&picture.every((c,i)=>i===0||c.startMs>=picture[i-1].startMs+picture[i-1].outMs-picture[i-1].inMs),
+   'CUT_VIDEO_OVERLAP');
+  return normalized;
+ }
+ async function preview(input){
+  const {actor,projectId}=input;
+  check([actor,projectId].every(id)&&await authorize(actor,projectId)===true,'CUT_ACCESS_DENIED');
+  return {clips:await normalizeClips(input,32)};
+ }
+ async function save(input){
+  const key=await scope(input);
+  const displayName=normalizeCutDisplayName(input.displayName);
+  const {parentCutId=null}=input;
+  check(parentCutId===null||(id(parentCutId)&&parentCutId!==key.cutId),'CUT_PARENT_INVALID');
+  if(parentCutId!==null)await read({...input,cutId:parentCutId});
+  const clips=await normalizeClips(input,1000);
+  const body={...key,parentCutId,clips,...(displayName===null?{}:{displayName})};
+  const record={...body,cutDigest:digest(body)};
+  const saved=await store.insertOrRead(structuredClone(record));
+  check(saved&&JSON.stringify(saved)===JSON.stringify(record),'CUT_CONFLICT');
+  return structuredClone(record);
+ }
+ return Object.freeze({read,list,save,preview});
 }

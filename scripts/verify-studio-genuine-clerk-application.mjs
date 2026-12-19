@@ -3,6 +3,7 @@ import {saveStudioAcceptanceCreativeWork,assertStudioAcceptanceCreativeWork} fro
 import assert from 'node:assert/strict';
 import {assertBudgetAuthoritiesDenied,budgetRequest,seedHistoricalBudget,verifyReopenedBudget} from './verify-studio-production-budget-clerk-witness.mjs';
 import {seedEditorWitness,verifyReopenedEditor} from './verify-studio-editor-clerk-witness.mjs';
+import {verifyStudioFirstFilm} from './verify-studio-first-film-clerk-witness.mjs';
 import {verifyStudioCreateFilm} from './verify-studio-create-film-witness.mjs';
 import {chromium} from 'playwright';
 import {clerkSetup,setupClerkTestingToken} from '@clerk/testing/playwright';
@@ -51,6 +52,8 @@ async function verify(){
  const creativeAssets=env.STUDIO_CREATIVE_ASSETS_PHYSICAL==='true';
  const genuineAI=env.STUDIO_AI_PROVIDER_TEST==='true';
  const productionBudget=env.STUDIO_PRODUCTION_BUDGET_CLERK==='true';
+ const firstFilm=env.STUDIO_FIRST_FILM_CLERK==='true';
+ if(firstFilm)assert.ok(creativeAssets&&!productionBudget);
  if(productionBudget)assert.equal(creativeAssets,true);
  if(genuineAI)throw Error('paid-provider-mode-disabled-in-acceptance-package');
  const prerequisites=inspectStudioReleaseConfiguration(env,{live:genuineAI});
@@ -227,6 +230,43 @@ async function verify(){
   const claims=JSON.parse(Buffer.from(first.split('.')[1],'base64url').toString('utf8'));
   assert.equal(claims.azp,origin);
   console.log('EVIDENCE genuine application workspace admitted');
+  if(firstFilm){
+   const film=await verifyStudioFirstFilm({page,base,origin,db,ownerId:user.id,providerCalls:providerCallCount,
+    onStage:value=>{stage=value;}});
+   console.log('GREEN APPLICATION_STUDIO_GENUINE_FIRST_FILM_EXPLICIT_CREATE_IMPORT_PREVIEW_APPROVE_RENDER');
+   stage='first-film-renewal';
+   let renewed=await issue();
+   for(let attempt=0;renewed===first&&attempt<5;attempt++){await sleep(1100);renewed=await issue();}
+   assert.notEqual(renewed,first);
+   assert.equal((await verifyCredential(input(renewed))).sessionReference,sessionId);
+   await film.checkAccess(renewed,200);
+   stage='first-film-foreign';
+   await withNewSession(foreign.id,async(_fresh,credential)=>film.checkAccess(credential,403));
+   stage='first-film-fresh-reopen';
+   await withNewSession(user.id,async(fresh)=>{
+    await film.reopen(fresh);
+    console.log('GREEN APPLICATION_STUDIO_GENUINE_FIRST_FILM_FRESH_SAVED_MOVIE_REOPENS_EXACT_BOTH_EXPORTS');
+    stage='first-film-signout';
+    const credential=await fresh.evaluate(()=>window.Clerk.session.getToken({skipCache:true}));
+    await fresh.evaluate(redirectUrl=>window.Clerk.signOut({redirectUrl}),url);
+    await fresh.getByRole('status',{name:'Studio authority locked'}).waitFor();
+    assert.equal(await fresh.getByRole('region',{name:'Canonical Movie Mentor workspace'}).count(),0);
+    await film.checkAccess(null,401);
+    await film.checkAccess(credential,401);
+   });
+   stage='first-film-revocation';
+   const unexpired=await issue();
+   await sdk.sessions.revokeSession(sessionId);
+   assert.equal((await sdk.sessions.getSession(sessionId)).status,'revoked');
+   assert.equal((await composition.verifyCredential(input(unexpired))).verified,true);
+   await film.checkAccess(unexpired,401);
+   await page.reload();
+   await locked.waitFor({timeout:60000});
+   assert.equal(await workspace.count(),0);
+   await film.unchanged();
+   console.log('GREEN APPLICATION_STUDIO_GENUINE_FIRST_FILM_RENEWAL_FOREIGN_SIGNOUT_REVOCATION');
+   return;
+  }
   const trace=[],observations=[],dispatches=[],failures=[];
    page.on('request',req=>{const u=new URL(req.url());if(u.origin===base&&/^\/studio\/[a-z-]+$/.test(u.pathname))dispatches.push({path:u.pathname,method:req.method()});});
    page.on('requestfailed',req=>{const u=new URL(req.url());if(u.origin===base&&/^\/studio\/[a-z-]+$/.test(u.pathname))failures.push({path:u.pathname,aborted:req.failure()?.errorText==='net::ERR_ABORTED'});});

@@ -1,6 +1,6 @@
-tree 5896563f9e9324dbad2f5d7571e90560f85968ca
-parent 9747c900f7b4f59074f41581dc5dfd6db4789060
-author Codex <codex@openai.com> 1797626916 +0000
-committer Codex <codex@openai.com> 1797627082 +0000
+tree 9d8e4ca6ca30d6c8d38a034113e7fdc76c5ca9af
+parent 345d1aad979f2baa3da788ed27e729c8796dc9ae
+author Christopher Kleanthous <christakiskleanthous2@gmail.com> 1797700530 +0000
+committer Christopher Kleanthous <christakiskleanthous2@gmail.com> 1797700530 +0000
 
-Connect a visual saved-cut timeline to shot version review
+Preview both output frames on the Studio timeline

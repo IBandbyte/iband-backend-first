@@ -1,3 +1,5 @@
+import {describeRenderTimeline} from './RenderProfiles.mjs';
+import {attachedSound} from './TimelineSourceAudio.mjs';
 import {normalizeCutDisplayName} from './FilmCutAuthority.mjs';
 import {createHmac, randomBytes, timingSafeEqual} from 'node:crypto';
 
@@ -102,31 +104,63 @@ export function createSceneReview({cuts, versions, approvals, inspection, verify
     return {...versionIdentity(clip),startMs:first,inMs,outMs:inMs+last-first};
   }
 
+  async function playbackParts(input, cut, from, to, picture) {
+    const {actor,projectId}=input;
+    const video=[],audio=[];
+    const soundtrack=cut.clips.filter(clip=>clip.track==='audio'&&clip.startMs<to&&end(clip)>from);
+    check(soundtrack.length<=maxContextAudio,'SCENE_CONTEXT_AUDIO_LIMIT');
+    for(const segment of picture) {
+      const version=await source(input,segment);
+      const {role,...clip}=segment;
+      const part=slice(clip,from,to);
+      video.push({role,...part});
+      if(clip.sourceAudio!==true)continue;
+      const media=await inspection.inspect({actor,projectId,version});
+      const sound=attachedSound({...part,sourceAudio:true},media);
+      if(sound){
+        check(audio.length+soundtrack.length<maxContextAudio,'SCENE_CONTEXT_AUDIO_LIMIT');
+        check(media.embeddedAudio.durationMs<=maxAudioSourceMs,'SCENE_CONTEXT_AUDIO_RANGE');
+        audio.push(versionIdentity(sound));
+      }
+    }
+    for(const clip of soundtrack){
+      const version=await source(input,clip);
+      const media=await inspection.inspect({actor,projectId,version});
+      const segment=slice(clip,from,to);
+      check(segment.outMs<=media.durationMs&&media.durationMs<=maxAudioSourceMs,'SCENE_CONTEXT_AUDIO_RANGE');
+      audio.push({...segment,...(clip.gainPercent===undefined?{}:{gainPercent:clip.gainPercent})});
+    }
+    return {projectId,cutId:cut.cutId,cutDigest:cut.cutDigest,from,to,video,audio};
+  }
+
   async function playback(input) {
     const {cut,shot,neighbors}=await context(input);
-    const {actor,projectId}=input;
     const selected=await viewedShot(input,shot);
     const [previous,following]=neighbors;
     const from=previous?Math.max(previous.startMs,end(previous)-contextEdgeMs):shot.startMs;
     const to=following?Math.min(end(following),following.startMs+contextEdgeMs):end(shot);
     check(to-from<=122000,'SCENE_CONTEXT_DURATION_LIMIT');
     const sources=[['before',previous],['selected',selected],['after',following]];
-    const video=[];
-    for(const [role,clip] of sources)if(clip){
-      await source(input,clip);
-      video.push({role,...slice(clip,role==='before'?from:clip.startMs,role==='after'?to:end(clip))});
-    }
-    const audio=[];
-    const overlaps=cut.clips.filter(clip=>clip.track==='audio'&&clip.startMs<to&&end(clip)>from);
-    check(overlaps.length<=maxContextAudio,'SCENE_CONTEXT_AUDIO_LIMIT');
-    for(const clip of overlaps) {
-      const version=await source(input,clip);
-      const media=await inspection.inspect({actor,projectId,version});
-      const segment=slice(clip,from,to);
-      check(segment.outMs<=media.durationMs&&media.durationMs<=maxAudioSourceMs,'SCENE_CONTEXT_AUDIO_RANGE');
-      audio.push(segment);
-    }
-    return {projectId,cutId:cut.cutId,cutDigest:cut.cutDigest,clipId:shot.clipId,from,to,video,audio};
+    const picture=sources.filter(([,clip])=>clip).map(([role,clip])=>({...clip,role}));
+    return {...await playbackParts(input,cut,from,to,picture),clipId:shot.clipId};
+  }
+
+  async function playCut(input) {
+    const cut=await cuts.read(input);
+    check(cut.cutDigest===input.cutDigest,'SCENE_REVIEW_CUT_CHANGED');
+    return playTimeline(input,cut);
+  }
+
+  async function playDraft(input) {
+    check(Object.keys(input).every(key=>['actor','projectId','clips'].includes(key)),'DRAFT_PLAYBACK_SCOPE');
+    return {draft:true,...await playTimeline(input,await cuts.preview(input))};
+  }
+
+  async function playTimeline(input,cut) {
+    const timeline=describeRenderTimeline(cut.clips);
+    check(!timeline.error&&timeline.picture.length<=8,'CUT_PLAYBACK_LIMIT');
+    const picture=timeline.picture.map(({clip})=>({...clip,role:'selected'}));
+    return playbackParts(input,cut,0,timeline.durationMs,picture);
   }
 
   function signature(input, state, replacement, expiry) {
@@ -174,11 +208,17 @@ export function createSceneReview({cuts, versions, approvals, inspection, verify
       const findings = [];
       if (video.signals.dark) findings.push('Dark frames detected. Check the intended exposure or trim the dark section.');
       if (video.signals.still) findings.push(input.pacingIntent ? 'A still interval was detected in the reviewed sample.' : 'A still interval was detected. Check whether the hold is intentional.');
-      if (!layers.length) findings.push('No separate audio clip covers this sample. Add or extend a timeline audio clip if sound is intended.');
+      const originalAudio=viewed.sourceAudio===true
+        ? (await inspection.inspect({actor,projectId,version:await source(input,viewed)})).embeddedAudio:null;
+      if(originalAudio?.unsupported) findings.push('The original audio format is unsupported. Mute it or use a separate soundtrack.');
+      const embeddedCoverage=originalAudio&&!originalAudio.unsupported&&originalAudio.durationMs>viewed.inMs
+        ? [{startMs:viewed.startMs,inMs:viewed.inMs,outMs:Math.min(viewed.outMs,originalAudio.durationMs)}]:[];
+      const audibleLayers=[...layers,...embeddedCoverage];
+      if (!audibleLayers.length) findings.push('No separate audio clip covers this sample. Add or extend a timeline audio clip if sound is intended.');
       else {
         let covered=video.sample.startMs;
         let gap=false;
-        for (const clip of [...layers].sort((a,b)=>a.startMs-b.startMs)) {
+        for (const clip of audibleLayers.sort((a,b)=>a.startMs-b.startMs)) {
           if(clip.startMs>covered)gap=true;
           covered=Math.max(covered,end(clip));
         }
@@ -238,5 +278,5 @@ export function createSceneReview({cuts, versions, approvals, inspection, verify
     return cuts.save({actor:input.actor,projectId:input.projectId,cutId:input.alternativeCutId,parentCutId:cut.cutId,displayName:input.displayName,clips});
   }
 
-  return Object.freeze({catalog,playback,review,save});
+  return Object.freeze({catalog,playback,playCut,playDraft,review,save});
 }

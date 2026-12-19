@@ -1,4 +1,5 @@
-import {chooseRenderOutput,describeRenderTimeline,renderProfile} from './RenderProfiles.mjs';
+import {embeddedAudioMetadata} from './TimelineSourceAudio.mjs';
+import {chooseRenderOutput,describeRenderTimeline,renderProfile,verifiedDisplaySize} from './RenderProfiles.mjs';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
@@ -30,8 +31,9 @@ export function createPhysicalMediaInspection({assets,readVerifiedBytes, maxByte
  check(Number.isSafeInteger(durationMs)&&durationMs>0&&durationMs<=86400000&&Number(s.start_time??0)===0,'PROBE_DURATION_INVALID');
  const identity={ownerId:actor,projectId,familyId:version.familyId,versionId:version.versionId,digest:version.digest,kind:version.kind,durationMs,streamIndex:s.index};
  if(!review){
+  if(version.kind==='video')identity.embeddedAudio=embeddedAudioMetadata(info.streams);
   if(version.kind==='video'&&[s.width,s.height].every(n=>Number.isSafeInteger(n)&&n>0)){
-   identity.geometry={width:s.width,height:s.height,squarePixels:s.sample_aspect_ratio==='1:1',
+   identity.geometry={width:s.width,height:s.height,squarePixels:s.sample_aspect_ratio==='1:1',display:verifiedDisplaySize(s),
     transformed:Boolean(s.tags?.rotate||s.side_data_list?.some(item=>item.side_data_type==='Display Matrix'))};
   }
   return Object.freeze(identity);
@@ -84,7 +86,12 @@ export function createApprovedRenderPlan({approvals,versions,inspection}){
   }
   await approvals.assertApproved(input);
   const timeline={...placement,picture:placement.picture.map(({index})=>({clip:clips[index],index}))};
-  return {...identity,clips,timeline,output:chooseRenderOutput(profile,timeline)};
+  const output=chooseRenderOutput(profile,timeline);
+  if(clips.some(clip=>clip.sourceAudio===true&&clip.media.embeddedAudio?.unsupported)){
+   return {...identity,clips,timeline,output:{...output,renderable:false,
+    reason:'This video has unsupported original audio. Mute its original sound or use a separate soundtrack.'}};
+  }
+  return {...identity,clips,timeline,output};
  }
  return Object.freeze({prepare});
 }
